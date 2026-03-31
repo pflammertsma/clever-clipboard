@@ -1,3 +1,14 @@
+// Helper to compute are simple hash for de-duplicating deleted items
+const getHash = (str) => {
+  let hash = 0;
+  for (let i = 0; i < str.length; i++) {
+    const char = str.charCodeAt(i);
+    hash = ((hash << 5) - hash) + char;
+    hash = hash & hash; // Convert to 32bit integer
+  }
+  return hash.toString(16);
+};
+
 // Helper to escape HTML to prevent injection
 const escapeHtml = (text) => {
   const div = document.createElement('div');
@@ -34,6 +45,9 @@ const renderHistory = (history) => {
     const itemDiv = document.createElement('div');
     itemDiv.className = 'history-item glass';
     itemDiv.setAttribute('data-id', index);
+    if (typeof item === 'object' && item.hash) {
+      itemDiv.setAttribute('data-hash', item.hash);
+    }
     itemDiv.innerHTML = `
       <div class="item-content">
         ${displayContent}
@@ -67,7 +81,7 @@ const renderHistory = (history) => {
 };
 
 // Process read clipboard text and save to storage
-const processClipboardText = (content, type = 'text') => {
+const processClipboardText = (content, type = 'text', passedHash = null, bypassDeletions = false) => {
   const statusBadge = document.getElementById('statusBadge');
 
   if (!content || content.trim() === '') {
@@ -78,19 +92,27 @@ const processClipboardText = (content, type = 'text') => {
     return;
   }
 
-  if (statusBadge) {
-    statusBadge.textContent = type === 'image' ? 'Image Synced' : 'Clip Sync';
-    statusBadge.className = 'status-badge success';
-  }
+  const contentHash = passedHash || getHash(content);
 
-  chrome.storage.local.get(['history'], (result) => {
+  chrome.storage.local.get(['history', 'deletedHashes'], (result) => {
     const history = result.history || [];
-    
+    const deletedHashes = result.deletedHashes || [];
+
+    if (!bypassDeletions && deletedHashes.includes(contentHash)) {
+      console.log('Skipping item because it was previously deleted. Cannot let it reappear.');
+      return;
+    }
+
+    if (statusBadge) {
+      statusBadge.textContent = type === 'image' ? 'Image Synced' : 'Clip Sync';
+      statusBadge.className = 'status-badge success';
+    }
+
     if (history.length > 0 && typeof history[0] === 'object' && history[0].content === content) {
       return;
     }
 
-    history.unshift({ type, content, timestamp: new Date().toISOString() });
+    history.unshift({ type, content, hash: contentHash, timestamp: new Date().toISOString() });
 
     if (history.length > 50) {
       history.pop();
@@ -104,7 +126,7 @@ const processClipboardText = (content, type = 'text') => {
 };
 
 // Check clipboard and sync with storage
-const checkClipboardAndSync = () => {
+const checkClipboardAndSync = (bypassDeletions = false) => {
   const statusBadge = document.getElementById('statusBadge');
 
   if (!navigator.clipboard || !navigator.clipboard.read) {
@@ -123,7 +145,8 @@ const checkClipboardAndSync = () => {
         item.getType(imageType).then((blob) => {
           const reader = new FileReader();
           reader.onload = (e) => {
-            const base64 = e.target.result;
+            const highResBase64 = e.target.result;
+            const contentHash = getHash(highResBase64);
 
             const img = new Image();
             img.onload = () => {
@@ -151,18 +174,23 @@ const checkClipboardAndSync = () => {
 
               // Use JPEG for significantly smaller Base64 size
               const compressedBase64 = canvas.toDataURL('image/jpeg', 0.8); 
-              processClipboardText(compressedBase64, 'image');
+              
+              // Save high-resolution separately, and thumbnail in history list
+              chrome.storage.local.set({ [`image_${contentHash}`]: highResBase64 }, () => {
+                processClipboardText(compressedBase64, 'image', contentHash, bypassDeletions);
+              });
             };
-            img.src = base64;
+            img.src = highResBase64;
           };
           reader.readAsDataURL(blob);
         });
         found = true;
         break;
-      } else if (textType) {
+      }
+ else if (textType) {
         item.getType(textType).then((blob) => {
           blob.text().then((text) => {
-            processClipboardText(text, 'text');
+            processClipboardText(text, 'text', null, bypassDeletions);
           });
         });
         found = true;
@@ -178,7 +206,7 @@ const checkClipboardAndSync = () => {
     console.log('Advanced read() failed, falling back to readText() or textarea fallback...', err);
 
     navigator.clipboard.readText().then((text) => {
-      processClipboardText(text, 'text');
+      processClipboardText(text, 'text', null, bypassDeletions);
     }).catch((txtErr) => {
       console.log('Modern readText failed, trying textarea fallback:', txtErr);
       
@@ -193,7 +221,7 @@ const checkClipboardAndSync = () => {
         document.body.removeChild(pasteArea);
 
         if (text) {
-          processClipboardText(text, 'text');
+          processClipboardText(text, 'text', null, bypassDeletions);
         } else {
           if (statusBadge) {
             statusBadge.textContent = 'Click to Sync';
@@ -225,6 +253,8 @@ document.addEventListener('DOMContentLoaded', () => {
   const historyList = document.getElementById('historyList');
   const clearBtn = document.getElementById('clearBtn');
   const statusBadge = document.getElementById('statusBadge');
+  const autoSyncBadge = document.getElementById('autoSyncBadge');
+  const manualSyncBtn = document.getElementById('manualSyncBtn');
 
   if (statusBadge) {
     statusBadge.addEventListener('click', () => {
@@ -235,12 +265,50 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Init UI from cache first
   loadHistory();
-  
-  // Attempt to read fresh clipboard on open after popup render
-  setTimeout(() => {
-    checkClipboardAndSync();
-  }, 150);
 
+  if (autoSyncBadge) {
+    chrome.storage.local.get(['autoSync'], (result) => {
+      let autoSync = result.autoSync !== false; // Default true if not set
+
+      const updateUI = (state) => {
+        autoSyncBadge.textContent = state ? 'Auto: ON' : 'Auto: OFF';
+        autoSyncBadge.className = state ? 'status-badge success' : 'status-badge';
+        if (statusBadge) {
+          statusBadge.textContent = state ? 'Clip Sync' : 'Manual';
+          statusBadge.className = state ? 'status-badge success' : 'status-badge';
+        }
+      };
+
+      updateUI(autoSync);
+
+      autoSyncBadge.addEventListener('click', () => {
+        autoSync = !autoSync;
+        chrome.storage.local.set({ autoSync }, () => {
+          updateUI(autoSync);
+        });
+      });
+
+      if (autoSync) {
+        setTimeout(() => {
+          checkClipboardAndSync();
+        }, 150);
+      } else if (statusBadge) {
+        statusBadge.textContent = 'Manual';
+        statusBadge.className = 'status-badge';
+      }
+    });
+  } else {
+    setTimeout(() => {
+      checkClipboardAndSync();
+    }, 150);
+  }
+
+  if (manualSyncBtn) {
+    manualSyncBtn.addEventListener('click', () => {
+      checkClipboardAndSync(true); // Bypass deleted hashes!
+    });
+  }
+  
   // Search Filter Simulation
   searchInput.addEventListener('input', (e) => {
     const term = e.target.value.toLowerCase();
@@ -266,10 +334,21 @@ document.addEventListener('DOMContentLoaded', () => {
 
     if (deleteBtn) {
       const index = parseInt(item.getAttribute('data-id'));
-      chrome.storage.local.get(['history'], (result) => {
+      chrome.storage.local.get(['history', 'deletedHashes'], (result) => {
         let history = result.history || [];
+        let deletedHashes = result.deletedHashes || [];
+
+        const deletedItem = history[index];
+        if (deletedItem) {
+          const content = typeof deletedItem === 'object' ? deletedItem.content : deletedItem;
+          const hash = getHash(content);
+          if (!deletedHashes.includes(hash)) {
+            deletedHashes.push(hash);
+          }
+        }
+
         history.splice(index, 1);
-        chrome.storage.local.set({ history }, () => {
+        chrome.storage.local.set({ history, deletedHashes }, () => {
           renderHistory(history);
         });
       });
@@ -325,9 +404,13 @@ document.addEventListener('DOMContentLoaded', () => {
           return; // Early return to avoid throwing an unhandled error
         }
 
-        chrome.scripting.executeScript({
-          target: { tabId: activeTab.id, allFrames: true },
-          func: async (contentToInsert, isImageItem) => {
+        const itemHash = item.getAttribute('data-hash');
+        let contentToInject = content;
+
+        const doInject = () => {
+          chrome.scripting.executeScript({
+            target: { tabId: activeTab.id, allFrames: true },
+            func: async (contentToInsert, isImageItem) => {
             let activeEl = document.activeElement;
 
             if (!activeEl || activeEl === document.body) {
@@ -403,7 +486,7 @@ document.addEventListener('DOMContentLoaded', () => {
               }
             }
           },
-          args: [content, isImage]
+          args: [contentToInject, isImage]
         }).then((results) => {
           const success = results && results.some(r => r.result === true);
 
@@ -430,6 +513,16 @@ document.addEventListener('DOMContentLoaded', () => {
             statusBadge.className = 'status-badge error';
           }
         });
+        }; // End of doInject
+
+        if (isImage && itemHash) {
+          chrome.storage.local.get([`image_${itemHash}`], (result) => {
+            contentToInject = result[`image_${itemHash}`] || content;
+            doInject();
+          });
+        } else {
+          doInject();
+        }
       });
     }
   });
