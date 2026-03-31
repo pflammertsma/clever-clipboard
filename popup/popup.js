@@ -327,11 +327,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
         chrome.scripting.executeScript({
           target: { tabId: activeTab.id, allFrames: true },
-          func: (contentToInsert, isImageItem) => {
+          func: async (contentToInsert, isImageItem) => {
             let activeEl = document.activeElement;
 
             if (!activeEl || activeEl === document.body) {
-              activeEl = document.querySelector('div[contenteditable="true"]') || 
+              activeEl = document.querySelector('div[data-lexical-editor="true"]') || 
+                         document.querySelector('div[contenteditable="true"]') || 
                          document.querySelector('textarea:not([style*="display: none"])') || 
                          document.querySelector('input[type="text"]');
             }
@@ -339,11 +340,27 @@ document.addEventListener('DOMContentLoaded', () => {
             if (!activeEl) return false;
 
             if (isImageItem) {
-              if (activeEl.isContentEditable) {
-                activeEl.focus();
-                return document.execCommand('insertImage', false, contentToInsert);
-              } else {
-                return false; // Can't insert image into regular input
+              const targetEl = (activeEl && activeEl.isContentEditable) ? activeEl : document.body;
+              targetEl.focus();
+
+              try {
+                const response = await fetch(contentToInsert);
+                const blob = await response.blob();
+                const file = new File([blob], 'screenshot.jpg', { type: 'image/jpeg' });
+                const dataTransfer = new DataTransfer();
+                dataTransfer.items.add(file);
+
+                const pasteEvent = new ClipboardEvent('paste', {
+                  clipboardData: dataTransfer,
+                  bubbles: true,
+                  cancelable: true
+                });
+
+                targetEl.dispatchEvent(pasteEvent);
+                return true;
+              } catch (err) {
+                console.error('Failed to simulate image paste:', err);
+                return document.execCommand('insertImage', false, contentToInsert); // Fallback
               }
             } else {
               if (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.isContentEditable) {
