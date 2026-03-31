@@ -36,8 +36,21 @@ const renderHistory = (history) => {
     const content = typeof item === 'object' ? item.content : item; 
     let displayContent = '';
 
+    const timeString = (typeof item === 'object' && item.timestamp) ? new Date(item.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Recent';
+
     if (isImage) {
-      displayContent = `<img src="${content}" class="thumbnail-img" style="max-width: 100%; max-height: 150px; border-radius: 8px;">`;
+      displayContent = `
+        <div class="image-container" style="position: relative; width: 100%; border-radius: 12px; overflow: hidden; background: rgba(0,0,0,0.2);">
+          <img src="${content}" class="thumbnail-img" style="width: 100%; height: auto; max-height: 180px; display: block; object-fit: contain;">
+          <span class="time-overlay" style="position: absolute; bottom: 8px; left: 8px; background: rgba(15, 23, 42, 0.85); color: #f8fafc; padding: 4px 8px; border-radius: 6px; font-size: 11px; display: flex; align-items: center; gap: 4px; border: 1px solid rgba(255, 255, 255, 0.1);">
+            <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="10"></circle>
+              <polyline points="12 6 12 12 16 14"></polyline>
+            </svg>
+            ${timeString}
+          </span>
+        </div>
+      `;
     } else {
       displayContent = `<p class="snippet">${escapeHtml(content)}</p>`;
     }
@@ -49,17 +62,17 @@ const renderHistory = (history) => {
       itemDiv.setAttribute('data-hash', item.hash);
     }
     itemDiv.innerHTML = `
-      <div class="item-content">
+      <div class="item-content" style="flex: 1; overflow: hidden;">
         ${displayContent}
-        <span class="time" style="display: flex; align-items: center; gap: 4px;">
+        ${!isImage ? `<span class="time" style="display: flex; align-items: center; gap: 4px;">
           <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="10"></circle>
             <polyline points="12 6 12 12 16 14"></polyline>
           </svg>
-          ${(typeof item === 'object' && item.timestamp) ? new Date(item.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Recent'}
-        </span>
+          ${timeString}
+        </span>` : ''}
       </div>
-      <div class="item-actions" style="display: flex; gap: 4px;">
+      <div class="item-actions" style="display: flex; flex-direction: column; gap: 8px; padding-left: 12px; border-left: 1px solid rgba(255, 255, 255, 0.05);">
         <button class="action-btn copy" title="Copy">
           <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none"
               stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -309,19 +322,55 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
   
+  const clearSearchBtn = document.getElementById('clearSearchBtn');
+
+  const updateClearButton = () => {
+    if (clearSearchBtn) {
+      clearSearchBtn.style.display = searchInput.value.length > 0 ? 'flex' : 'none';
+    }
+  };
+
   // Search Filter Simulation
   searchInput.addEventListener('input', (e) => {
     const term = e.target.value.toLowerCase();
     const items = historyList.querySelectorAll('.history-item');
 
     items.forEach(item => {
-      const text = item.querySelector('.snippet').textContent.toLowerCase();
+      const snippetEl = item.querySelector('.snippet');
+      const isImage = !!item.querySelector('.thumbnail-img');
+      let text = '';
+
+      if (snippetEl) {
+        text = snippetEl.textContent.toLowerCase();
+      } else if (isImage) {
+        text = 'image screenshot png jpg'; // Let users search for images by typing 'image'
+      }
+
       if (text.includes(term)) {
         item.style.display = 'flex';
       } else {
         item.style.display = 'none';
       }
     });
+
+    updateClearButton();
+  });
+
+  if (clearSearchBtn) {
+    clearSearchBtn.addEventListener('click', () => {
+      searchInput.value = '';
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+      searchInput.focus();
+    });
+  }
+
+  searchInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault(); // Prevent popup from closing
+      searchInput.value = '';
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+      searchInput.blur();
+    }
   });
 
   // Handle item click (Insert or Copy)
