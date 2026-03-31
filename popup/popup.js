@@ -45,13 +45,21 @@ const renderHistory = (history) => {
           ${(typeof item === 'object' && item.timestamp) ? new Date(item.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Recent'}
         </span>
       </div>
-      <button class="action-btn copy" title="Copy">
-        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none"
-            stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
-            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
-        </svg>
-      </button>
+      <div class="item-actions" style="display: flex; gap: 4px;">
+        <button class="action-btn copy" title="Copy">
+          <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none"
+              stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+              <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+          </svg>
+        </button>
+        <button class="action-btn delete" title="Delete">
+          <svg style="color: #ef4444;" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 6h18"></path>
+            <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+          </svg>
+        </button>
+      </div>
     `;
 
     historyList.appendChild(itemDiv);
@@ -116,7 +124,36 @@ const checkClipboardAndSync = () => {
           const reader = new FileReader();
           reader.onload = (e) => {
             const base64 = e.target.result;
-            processClipboardText(base64, 'image');
+
+            const img = new Image();
+            img.onload = () => {
+              const canvas = document.createElement('canvas');
+              const maxSize = 200; // Thumbnail max bound
+              let width = img.width;
+              let height = img.height;
+
+              if (width > height) {
+                if (width > maxSize) {
+                  height *= maxSize / width;
+                  width = maxSize;
+                }
+              } else {
+                if (height > maxSize) {
+                  width *= maxSize / height;
+                  height = maxSize;
+                }
+              }
+
+              canvas.width = width;
+              canvas.height = height;
+              const ctx = canvas.getContext('2d');
+              ctx.drawImage(img, 0, 0, width, height);
+
+              // Use JPEG for significantly smaller Base64 size
+              const compressedBase64 = canvas.toDataURL('image/jpeg', 0.8); 
+              processClipboardText(compressedBase64, 'image');
+            };
+            img.src = base64;
           };
           reader.readAsDataURL(blob);
         });
@@ -196,11 +233,13 @@ document.addEventListener('DOMContentLoaded', () => {
     statusBadge.style.cursor = 'pointer';
   }
 
-  // Init UI
+  // Init UI from cache first
   loadHistory();
   
-  // Attempt to read clipboard on open
-  checkClipboardAndSync();
+  // Attempt to read fresh clipboard on open after popup render
+  setTimeout(() => {
+    checkClipboardAndSync();
+  }, 150);
 
   // Search Filter Simulation
   searchInput.addEventListener('input', (e) => {
@@ -221,8 +260,21 @@ document.addEventListener('DOMContentLoaded', () => {
   historyList.addEventListener('click', (e) => {
     const item = e.target.closest('.history-item');
     const copyBtn = e.target.closest('.copy');
+    const deleteBtn = e.target.closest('.delete');
 
     if (!item) return;
+
+    if (deleteBtn) {
+      const index = parseInt(item.getAttribute('data-id'));
+      chrome.storage.local.get(['history'], (result) => {
+        let history = result.history || [];
+        history.splice(index, 1);
+        chrome.storage.local.set({ history }, () => {
+          renderHistory(history);
+        });
+      });
+      return; // Stop any further actions
+    }
 
     const snippetEl = item.querySelector('.snippet');
     const imgEl = item.querySelector('.thumbnail-img');
