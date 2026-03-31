@@ -20,29 +20,50 @@ const renderHistory = (history) => {
   }
 
   historyList.innerHTML = ''; // Clear
-  history.forEach((text, index) => {
-    const item = document.createElement('div');
-    item.className = 'history-item glass';
-    item.dataset.id = index;
-    item.innerHTML = `
+  history.forEach((item, index) => {
+    const isImage = typeof item === 'object' && item.type === 'image';
+    const content = typeof item === 'object' ? item.content : item; 
+    let displayContent = '';
+
+    if (isImage) {
+      displayContent = `<img src="${content}" class="thumbnail-img" style="max-width: 100%; max-height: 150px; border-radius: 8px;">`;
+    } else {
+      displayContent = `<p class="snippet">${escapeHtml(content)}</p>`;
+    }
+
+    const itemDiv = document.createElement('div');
+    itemDiv.className = 'history-item glass';
+    itemDiv.setAttribute('data-id', index);
+    itemDiv.innerHTML = `
       <div class="item-content">
-          <p class="snippet">${escapeHtml(text)}</p>
-          <span class="time">Saved Item</span>
+        ${displayContent}
+        <span class="time" style="display: flex; align-items: center; gap: 4px;">
+          <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="10"></circle>
+            <polyline points="12 6 12 12 16 14"></polyline>
+          </svg>
+          ${(typeof item === 'object' && item.timestamp) ? new Date(item.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Recent'}
+        </span>
       </div>
       <button class="action-btn copy" title="Copy">
-           <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none"
+            stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+        </svg>
       </button>
     `;
-    historyList.appendChild(item);
+
+    historyList.appendChild(itemDiv);
   });
 };
 
 // Process read clipboard text and save to storage
-const processClipboardText = (text) => {
+const processClipboardText = (content, type = 'text') => {
   const statusBadge = document.getElementById('statusBadge');
 
-  if (!text || text.trim() === '') {
-    if (statusBadge) {
+  if (!content || content.trim() === '') {
+    if (statusBadge && type === 'text') {
       statusBadge.textContent = 'Empty Clip';
       statusBadge.className = 'status-badge';
     }
@@ -50,18 +71,18 @@ const processClipboardText = (text) => {
   }
 
   if (statusBadge) {
-    statusBadge.textContent = 'Clip Sync';
+    statusBadge.textContent = type === 'image' ? 'Image Synced' : 'Clip Sync';
     statusBadge.className = 'status-badge success';
   }
 
   chrome.storage.local.get(['history'], (result) => {
     const history = result.history || [];
     
-    if (history.length > 0 && history[0] === text) {
+    if (history.length > 0 && typeof history[0] === 'object' && history[0].content === content) {
       return;
     }
 
-    history.unshift(text);
+    history.unshift({ type, content, timestamp: new Date().toISOString() });
 
     if (history.length > 50) {
       history.pop();
@@ -78,36 +99,78 @@ const processClipboardText = (text) => {
 const checkClipboardAndSync = () => {
   const statusBadge = document.getElementById('statusBadge');
 
-  navigator.clipboard.readText().then((text) => {
-    processClipboardText(text);
-  }).catch((err) => {
-    console.log('Modern read failed, trying textarea fallback:', err);
-    
-    try {
-      const pasteArea = document.createElement('textarea');
-      pasteArea.style.position = 'absolute';
-      pasteArea.style.left = '-9999px';
-      document.body.appendChild(pasteArea);
-      pasteArea.focus();
-      document.execCommand('paste');
-      const text = pasteArea.value;
-      document.body.removeChild(pasteArea);
+  if (!navigator.clipboard || !navigator.clipboard.read) {
+    console.log('Clipboard reading not supported');
+    return;
+  }
 
-      if (text) {
-        processClipboardText(text);
-      } else {
+  navigator.clipboard.read().then((items) => {
+    let found = false;
+
+    for (const item of items) {
+      const imageType = item.types.find(t => t.startsWith('image/'));
+      const textType = item.types.find(t => t === 'text/plain');
+
+      if (imageType) {
+        item.getType(imageType).then((blob) => {
+          const reader = new FileReader();
+          reader.onload = (e) => {
+            const base64 = e.target.result;
+            processClipboardText(base64, 'image');
+          };
+          reader.readAsDataURL(blob);
+        });
+        found = true;
+        break;
+      } else if (textType) {
+        item.getType(textType).then((blob) => {
+          blob.text().then((text) => {
+            processClipboardText(text, 'text');
+          });
+        });
+        found = true;
+        break;
+      }
+    }
+
+    if (!found && statusBadge) {
+      statusBadge.textContent = 'Empty Clip';
+      statusBadge.className = 'status-badge';
+    }
+  }).catch((err) => {
+    console.log('Advanced read() failed, falling back to readText() or textarea fallback...', err);
+
+    navigator.clipboard.readText().then((text) => {
+      processClipboardText(text, 'text');
+    }).catch((txtErr) => {
+      console.log('Modern readText failed, trying textarea fallback:', txtErr);
+      
+      try {
+        const pasteArea = document.createElement('textarea');
+        pasteArea.style.position = 'absolute';
+        pasteArea.style.left = '-9999px';
+        document.body.appendChild(pasteArea);
+        pasteArea.focus();
+        document.execCommand('paste');
+        const text = pasteArea.value;
+        document.body.removeChild(pasteArea);
+
+        if (text) {
+          processClipboardText(text, 'text');
+        } else {
+          if (statusBadge) {
+            statusBadge.textContent = 'Click to Sync';
+            statusBadge.className = 'status-badge error';
+          }
+        }
+      } catch (fallbackErr) {
+        console.error('All clipboard reads and fallbacks failed:', fallbackErr);
         if (statusBadge) {
           statusBadge.textContent = 'Click to Sync';
           statusBadge.className = 'status-badge error';
         }
       }
-    } catch (fallbackErr) {
-      console.error('Both modern read and fallback failed:', fallbackErr);
-      if (statusBadge) {
-        statusBadge.textContent = 'Click to Sync';
-        statusBadge.className = 'status-badge error';
-      }
-    }
+    });
   });
 };
 
@@ -162,14 +225,20 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!item) return;
 
     const snippetEl = item.querySelector('.snippet');
-    if (!snippetEl) return;
-    
-    // Always use snippetText context, default to empty
-    const text = snippetEl.textContent || ''; 
+    const imgEl = item.querySelector('.thumbnail-img');
+
+    if (!snippetEl && !imgEl) return;
+
+    const isImage = !!imgEl;
+    const content = isImage ? imgEl.src : (snippetEl ? snippetEl.textContent : '');
 
     if (copyBtn) {
-      // Action button "Copy" clicked
-      console.log('Copying to clipboard:', text);
+      if (isImage) {
+        alert('Copying images back to the clipboard is not yet supported in this UI. Only text is supported.');
+        return;
+      }
+
+      console.log('Copying to clipboard:', content);
 
       const originalSvg = copyBtn.innerHTML;
       copyBtn.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="text-green-500"><polyline points="20 6 9 17 4 12"></polyline></svg>`;
@@ -180,14 +249,14 @@ document.addEventListener('DOMContentLoaded', () => {
         copyBtn.style.color = '';
       }, 1500);
 
-      navigator.clipboard.writeText(text).then(() => {
+      navigator.clipboard.writeText(content).then(() => {
         console.log('Success');
       }).catch(err => {
         console.error('Failed to copy', err);
       });
     } else {
       // Whole item clicked: Insert into active tab!
-      console.log('Inserting into active tab:', text);
+      console.log('Inserting into active tab:', isImage ? 'Image' : content);
 
       chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
         const activeTab = tabs[0];
@@ -206,7 +275,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         chrome.scripting.executeScript({
           target: { tabId: activeTab.id, allFrames: true },
-          func: (textToInsert) => {
+          func: (contentToInsert, isImageItem) => {
             let activeEl = document.activeElement;
 
             if (!activeEl || activeEl === document.body) {
@@ -217,46 +286,55 @@ document.addEventListener('DOMContentLoaded', () => {
 
             if (!activeEl) return false;
 
-            if (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.isContentEditable) {
-              activeEl.focus(); // Ensure it takes focus
-              
-              if (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA') {
-                const start = activeEl.selectionStart;
-                const end = activeEl.selectionEnd;
-                const val = activeEl.value;
-
-                if (start !== undefined && end !== undefined) {
-                  activeEl.value = val.substring(0, start) + textToInsert + val.substring(end);
-                  activeEl.selectionStart = activeEl.selectionEnd = start + textToInsert.length;
-                } else {
-                  activeEl.value += textToInsert;
-                }
-              } else if (activeEl.isContentEditable) {
-                const dataTransfer = new DataTransfer();
-                dataTransfer.setData('text/plain', textToInsert);
-
-                const event = new InputEvent('input', {
-                  inputType: 'insertText',
-                  data: textToInsert,
-                  dataTransfer: dataTransfer,
-                  bubbles: true,
-                  cancelable: true,
-                });
-
-                activeEl.dispatchEvent(event);
-                
-                if (!activeEl.textContent.includes(textToInsert)) {
-                   document.execCommand('insertText', false, textToInsert);
-                }
+            if (isImageItem) {
+              if (activeEl.isContentEditable) {
+                activeEl.focus();
+                return document.execCommand('insertImage', false, contentToInsert);
+              } else {
+                return false; // Can't insert image into regular input
               }
-
-              activeEl.dispatchEvent(new Event('input', { bubbles: true }));
-              return true;
             } else {
-              return document.execCommand('insertText', false, textToInsert);
+              if (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.isContentEditable) {
+                activeEl.focus(); // Ensure it takes focus
+                
+                if (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA') {
+                  const start = activeEl.selectionStart;
+                  const end = activeEl.selectionEnd;
+                  const val = activeEl.value;
+
+                  if (start !== undefined && end !== undefined) {
+                    activeEl.value = val.substring(0, start) + contentToInsert + val.substring(end);
+                    activeEl.selectionStart = activeEl.selectionEnd = start + contentToInsert.length;
+                  } else {
+                    activeEl.value += contentToInsert;
+                  }
+                } else if (activeEl.isContentEditable) {
+                  const dataTransfer = new DataTransfer();
+                  dataTransfer.setData('text/plain', contentToInsert);
+
+                  const event = new InputEvent('input', {
+                    inputType: 'insertText',
+                    data: contentToInsert,
+                    dataTransfer: dataTransfer,
+                    bubbles: true,
+                    cancelable: true,
+                  });
+
+                  activeEl.dispatchEvent(event);
+                  
+                  if (!activeEl.textContent.includes(contentToInsert)) {
+                     document.execCommand('insertText', false, contentToInsert);
+                  }
+                }
+
+                activeEl.dispatchEvent(new Event('input', { bubbles: true }));
+                return true;
+              } else {
+                return document.execCommand('insertText', false, contentToInsert);
+              }
             }
           },
-          args: [text]
+          args: [content, isImage]
         }).then((results) => {
           const success = results && results.some(r => r.result === true);
 

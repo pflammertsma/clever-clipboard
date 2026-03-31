@@ -8,7 +8,8 @@
     "clipboardWrite",
     "storage",
     "scripting",
-    "activeTab"
+    "activeTab",
+    "unlimitedStorage"
   ],
   "action": {
     "default_popup": "popup/popup.html",
