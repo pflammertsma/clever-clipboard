@@ -205,10 +205,20 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         chrome.scripting.executeScript({
-          target: { tabId: activeTab.id },
+          target: { tabId: activeTab.id, allFrames: true },
           func: (textToInsert) => {
-            const activeEl = document.activeElement;
-            if (activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.isContentEditable)) {
+            let activeEl = document.activeElement;
+
+            if (!activeEl || activeEl === document.body) {
+              activeEl = document.querySelector('div[contenteditable="true"]') || 
+                         document.querySelector('textarea:not([style*="display: none"])') || 
+                         document.querySelector('input[type="text"]');
+            }
+
+            if (!activeEl) return false;
+
+            if (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.isContentEditable) {
+              activeEl.focus(); // Ensure it takes focus
               
               if (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA') {
                 const start = activeEl.selectionStart;
@@ -222,24 +232,54 @@ document.addEventListener('DOMContentLoaded', () => {
                   activeEl.value += textToInsert;
                 }
               } else if (activeEl.isContentEditable) {
-                activeEl.textContent += textToInsert; // Simple append for contenteditable
+                const dataTransfer = new DataTransfer();
+                dataTransfer.setData('text/plain', textToInsert);
+
+                const event = new InputEvent('input', {
+                  inputType: 'insertText',
+                  data: textToInsert,
+                  dataTransfer: dataTransfer,
+                  bubbles: true,
+                  cancelable: true,
+                });
+
+                activeEl.dispatchEvent(event);
+                
+                if (!activeEl.textContent.includes(textToInsert)) {
+                   document.execCommand('insertText', false, textToInsert);
+                }
               }
 
               activeEl.dispatchEvent(new Event('input', { bubbles: true }));
+              return true;
             } else {
-              // Try standard paste fallback
-              document.execCommand('insertText', false, textToInsert);
+              return document.execCommand('insertText', false, textToInsert);
             }
           },
           args: [text]
-        }).then(() => {
-          console.log('Insertion scripts injected');
-          window.close(); // Close popup on success
+        }).then((results) => {
+          const success = results && results.some(r => r.result === true);
+
+          if (success) {
+            console.log('Insertion successful');
+            window.close();
+          } else {
+            console.log('No text field modified');
+            const statusBadge = document.getElementById('statusBadge');
+            if (statusBadge) {
+              statusBadge.textContent = 'No text field found';
+              statusBadge.className = 'status-badge error';
+            }
+          }
         }).catch((err) => {
           console.error('Failed to inject script:', err);
           const statusBadge = document.getElementById('statusBadge');
           if (statusBadge) {
-            statusBadge.textContent = 'System Page Unsupported';
+            if (err && err.message && err.message.includes('policy')) {
+              statusBadge.textContent = 'Blocked by Site Policy';
+            } else {
+              statusBadge.textContent = 'Unsupported Page';
+            }
             statusBadge.className = 'status-badge error';
           }
         });
