@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Clever Clipboard",
-  "version": "0.7",
+  "version": "0.8",
   "description": "A beautiful, premium clipboard manager for Chrome.",
   "permissions": [
     "clipboardRead",
@@ -13,12 +13,20 @@
   ],
   "action": {
     "default_popup": "popup/popup.html",
-    "default_icon": "assets/icon-128.png"
+    "default_icon": {
+      "16": "assets/icon-16.png",
+      "32": "assets/icon-32.png",
+      "48": "assets/icon-48.png",
+      "128": "assets/icon-128.png"
+    }
   },
   "background": {
     "service_worker": "background/service-worker.js"
   },
   "icons": {
+    "16": "assets/icon-16.png",
+    "32": "assets/icon-32.png",
+    "48": "assets/icon-48.png",
     "128": "assets/icon-128.png"
   }
 }

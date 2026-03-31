@@ -24,8 +24,8 @@ const renderHistory = (history) => {
   if (history.length === 0) {
     historyList.innerHTML = `
       <div class="empty-state glass" style="padding: 20px; text-align: center; color: #94a3b8; border-radius: 12px;">
-        <p>No items in history</p>
-        <span style="font-size: 12px;">Copy text in your browser to see it appear here</span>
+        <p style="margin-bottom: 8px;">No items in history.</p>
+        <span style="font-size: 12px;">Copied text or images will appear here. They are only stored locally and expire based on your settings.</span>
       </div>`;
     return;
   }
@@ -254,8 +254,43 @@ const checkClipboardAndSync = (bypassDeletions = false) => {
 
 // Load history from storage
 const loadHistory = () => {
-  chrome.storage.local.get(['history'], (result) => {
-    renderHistory(result.history || []);
+  chrome.storage.local.get(['history', 'expirationTimeout'], (result) => {
+    const history = result.history || [];
+    const expirationTimeout = result.expirationTimeout || 15; // Minutes
+    
+    const now = Date.now();
+    const timeoutMs = expirationTimeout * 60 * 1000;
+    
+    const expiredItems = history.filter(item => {
+      if (typeof item === 'object' && item.timestamp) {
+        const itemTime = new Date(item.timestamp).getTime();
+        return (now - itemTime) >= timeoutMs;
+      }
+      return false;
+    });
+
+    const activeItems = history.filter(item => {
+      if (typeof item === 'object' && item.timestamp) {
+        const itemTime = new Date(item.timestamp).getTime();
+        return (now - itemTime) < timeoutMs;
+      }
+      return true; // Keep if no timestamp
+    });
+
+    if (expiredItems.length > 0) {
+      console.log(`Pruning ${expiredItems.length} expired items from history`);
+      
+      // Clean up high-res images from storage
+      expiredItems.forEach(item => {
+        if (item.type === 'image' && item.hash) {
+          chrome.storage.local.remove(`image_${item.hash}`);
+        }
+      });
+
+      chrome.storage.local.set({ history: activeItems });
+    }
+
+    renderHistory(activeItems);
   });
 };
 
@@ -266,8 +301,25 @@ document.addEventListener('DOMContentLoaded', () => {
   const historyList = document.getElementById('historyList');
   const clearBtn = document.getElementById('clearBtn');
   const statusBadge = document.getElementById('statusBadge');
-  const autoSyncBadge = document.getElementById('autoSyncBadge');
   const manualSyncBtn = document.getElementById('manualSyncBtn');
+  const settingsBtn = document.getElementById('settingsBtn');
+  const settingsDropdown = document.getElementById('settingsDropdown');
+  const autoSyncToggle = document.getElementById('autoSyncToggle');
+  const expirationTimeoutSelect = document.getElementById('expirationTimeout');
+
+  if (settingsBtn) {
+    settingsBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const current = settingsDropdown.style.display;
+      settingsDropdown.style.display = current === 'flex' ? 'none' : 'flex';
+    });
+    
+    document.addEventListener('click', (e) => {
+      if (settingsDropdown && !settingsDropdown.contains(e.target) && e.target !== settingsBtn && !settingsBtn.contains(e.target)) {
+        settingsDropdown.style.display = 'none';
+      }
+    });
+  }
 
   if (statusBadge) {
     statusBadge.addEventListener('click', () => {
@@ -279,42 +331,40 @@ document.addEventListener('DOMContentLoaded', () => {
   // Init UI from cache first
   loadHistory();
 
-  if (autoSyncBadge) {
-    chrome.storage.local.get(['autoSync'], (result) => {
-      let autoSync = result.autoSync !== false; // Default true if not set
+  chrome.storage.local.get(['autoSync', 'expirationTimeout'], (result) => {
+    let autoSync = result.autoSync !== false;
+    let expirationTimeout = result.expirationTimeout || 15;
 
-      const updateUI = (state) => {
-        autoSyncBadge.textContent = state ? 'Auto: ON' : 'Auto: OFF';
-        autoSyncBadge.className = state ? 'status-badge success' : 'status-badge';
-        if (statusBadge) {
-          statusBadge.textContent = state ? 'Clip Sync' : 'Manual';
-          statusBadge.className = state ? 'status-badge success' : 'status-badge';
-        }
-      };
-
-      updateUI(autoSync);
-
-      autoSyncBadge.addEventListener('click', () => {
-        autoSync = !autoSync;
-        chrome.storage.local.set({ autoSync }, () => {
-          updateUI(autoSync);
+    if (autoSyncToggle) {
+      autoSyncToggle.checked = autoSync;
+      autoSyncToggle.addEventListener('change', (e) => {
+        chrome.storage.local.set({ autoSync: e.target.checked }, () => {
+          if (statusBadge) {
+            statusBadge.textContent = e.target.checked ? 'Clip Sync' : 'Manual';
+            statusBadge.className = e.target.checked ? 'status-badge success' : 'status-badge';
+          }
         });
       });
+    }
 
-      if (autoSync) {
-        setTimeout(() => {
-          checkClipboardAndSync();
-        }, 150);
-      } else if (statusBadge) {
-        statusBadge.textContent = 'Manual';
-        statusBadge.className = 'status-badge';
-      }
-    });
-  } else {
-    setTimeout(() => {
-      checkClipboardAndSync();
-    }, 150);
-  }
+    if (expirationTimeoutSelect) {
+      expirationTimeoutSelect.value = expirationTimeout;
+      expirationTimeoutSelect.addEventListener('change', (e) => {
+        chrome.storage.local.set({ expirationTimeout: parseInt(e.target.value) });
+      });
+    }
+
+    if (statusBadge) {
+      statusBadge.textContent = autoSync ? 'Clip Sync' : 'Manual';
+      statusBadge.className = autoSync ? 'status-badge success' : 'status-badge';
+    }
+
+    if (autoSync) {
+      setTimeout(() => {
+        checkClipboardAndSync();
+      }, 150);
+    }
+  });
 
   if (manualSyncBtn) {
     manualSyncBtn.addEventListener('click', () => {

@@ -270,3 +270,24 @@ footer {
 .secondary-btn:hover {
   background: rgba(45, 55, 72, 0.9);
 }
+
+/* Slider Switch Styles for Settings */
+.slider:before {
+  position: absolute;
+  content: "";
+  height: 14px;
+  width: 14px;
+  left: 3px;
+  bottom: 3px;
+  background-color: white;
+  transition: .4s;
+  border-radius: 50%;
+}
+
+input:checked + .slider {
+  background-color: #10b981;
+}
+
+input:checked + .slider:before {
+  transform: translateX(14px);
+}
