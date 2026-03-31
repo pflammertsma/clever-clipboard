@@ -98,10 +98,6 @@ const processClipboardText = (content, type = 'text', passedHash = null, bypassD
   const statusBadge = document.getElementById('statusBadge');
 
   if (!content || content.trim() === '') {
-    if (statusBadge && type === 'text') {
-      statusBadge.textContent = 'Empty Clip';
-      statusBadge.className = 'status-badge';
-    }
     return;
   }
 
@@ -116,10 +112,6 @@ const processClipboardText = (content, type = 'text', passedHash = null, bypassD
       return;
     }
 
-    if (statusBadge) {
-      statusBadge.textContent = type === 'image' ? 'Image Synced' : 'Clip Sync';
-      statusBadge.className = 'status-badge success';
-    }
 
     if (history.length > 0 && typeof history[0] === 'object' && history[0].content === content) {
       return;
@@ -210,11 +202,6 @@ const checkClipboardAndSync = (bypassDeletions = false) => {
         break;
       }
     }
-
-    if (!found && statusBadge) {
-      statusBadge.textContent = 'Empty Clip';
-      statusBadge.className = 'status-badge';
-    }
   }).catch((err) => {
     console.log('Advanced read() failed, falling back to readText() or textarea fallback...', err);
 
@@ -237,15 +224,15 @@ const checkClipboardAndSync = (bypassDeletions = false) => {
           processClipboardText(text, 'text', null, bypassDeletions);
         } else {
           if (statusBadge) {
-            statusBadge.textContent = 'Click to Sync';
-            statusBadge.className = 'status-badge error';
+            statusBadge.textContent = 'Clipboard Read Blocked';
+            statusBadge.style.display = 'inline-block';
           }
         }
       } catch (fallbackErr) {
         console.error('All clipboard reads and fallbacks failed:', fallbackErr);
         if (statusBadge) {
-          statusBadge.textContent = 'Click to Sync';
-          statusBadge.className = 'status-badge error';
+          statusBadge.textContent = 'Clipboard Read Blocked';
+          statusBadge.style.display = 'inline-block';
         }
       }
     });
@@ -338,12 +325,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (autoSyncToggle) {
       autoSyncToggle.checked = autoSync;
       autoSyncToggle.addEventListener('change', (e) => {
-        chrome.storage.local.set({ autoSync: e.target.checked }, () => {
-          if (statusBadge) {
-            statusBadge.textContent = e.target.checked ? 'Clip Sync' : 'Manual';
-            statusBadge.className = e.target.checked ? 'status-badge success' : 'status-badge';
-          }
-        });
+        chrome.storage.local.set({ autoSync: e.target.checked });
       });
     }
 
@@ -352,11 +334,6 @@ document.addEventListener('DOMContentLoaded', () => {
       expirationTimeoutSelect.addEventListener('change', (e) => {
         chrome.storage.local.set({ expirationTimeout: parseInt(e.target.value) });
       });
-    }
-
-    if (statusBadge) {
-      statusBadge.textContent = autoSync ? 'Clip Sync' : 'Manual';
-      statusBadge.className = autoSync ? 'status-badge success' : 'status-badge';
     }
 
     if (autoSync) {
@@ -498,6 +475,7 @@ document.addEventListener('DOMContentLoaded', () => {
           if (statusBadge) {
             statusBadge.textContent = 'System Page Unsupported';
             statusBadge.className = 'status-badge error';
+            statusBadge.style.display = 'inline-block';
           }
           console.log('Skipping injection on system page');
           return; // Early return to avoid throwing an unhandled error
@@ -598,6 +576,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (statusBadge) {
               statusBadge.textContent = 'No text field found';
               statusBadge.className = 'status-badge error';
+              statusBadge.style.display = 'inline-block';
             }
           }
         }).catch((err) => {
@@ -610,6 +589,7 @@ document.addEventListener('DOMContentLoaded', () => {
               statusBadge.textContent = 'Unsupported Page';
             }
             statusBadge.className = 'status-badge error';
+            statusBadge.style.display = 'inline-block';
           }
         });
         }; // End of doInject
@@ -626,13 +606,23 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
 
-  clearBtn.addEventListener('click', () => {
-    if (confirm('Are you sure you want to clear all history?')) {
-      chrome.storage.local.set({ history: [] }, () => {
-        renderHistory([]);
-        console.log('History cleared');
-      });
-    }
-  });
+  if (clearBtn) {
+    clearBtn.addEventListener('click', () => {
+      if (confirm('Are you sure you want to clear all history? This will permanently delete all stored clips and high-resolution images.')) {
+        chrome.storage.local.get(null, (allData) => {
+          const keysToDelete = [];
+          Object.keys(allData).forEach(key => {
+            if (key.startsWith('image_') || key === 'history') {
+              keysToDelete.push(key);
+            }
+          });
+          chrome.storage.local.remove(keysToDelete, () => {
+            renderHistory([]);
+            console.log('History and images cleared');
+          });
+        });
+      }
+    });
+  }
 
 });
