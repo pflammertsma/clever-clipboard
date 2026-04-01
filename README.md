@@ -1,14 +1,15 @@
 # Clever Clipboard
 
-A beautiful, premium clipboard manager for Google Chrome. It provides a sleek, modern UI for viewing and managing your clipboard history locally.
+A smart and practical clipboard manager for Google Chrome. It provides a sleek, modern UI for viewing and managing your clipboard history locally.
 
 ## Features
 
-- 📋 **Clipboard History Management**: Automatically syncs text and image clips into local Chrome storage.
-- 🚀 **Site Injection**: Clicking an item contextually injects it into text fields, contenteditable divs, or textareas using active element fallbacks.
-- 🔍 **Search**: Filter through your history clips by text or tags like 'image' instantly.
-- ⏱️ **Privacy & Expiry Duration Triggers**: Set auto-purges for clips to expire autonomously after a given timeframe (5m, 15m, etc).
-- 🛡️ **Safe Page Fallback Interception**: Gracefully handle system pages (`chrome://`, `edge://`) without throwing unhandled script runtime errors.
+- 📋 **Clipboard History Management**: Syncs text and image clips into local Chrome storage with limits of 50 items.
+- 🚀 **Standard Site Injection**: Clicking an item contextually injects it into text fields, contenteditable divs, or textareas using active element fallbacks.
+- 🔍 **Search Engine**: Filter through your history clips by text or tags like 'image' instantly.
+- ⏱️ **Privacy & Expiry Duration Triggers**: Uses chrome alarms to auto-purge stale clips autonomously after a given timeframe (5m, 15m, 30m, 60m).
+- 🛡️ **Safe Policy Edge Case Handling**: Gracefully handle system pages (`chrome://`, `edge://`) without throwing unhandled script runtime errors.
+- 🚦 **Automatic Background Sync**: Automatically captures items you copy to your system clipboard even when the extension is closed.
 
 ## Installation
 

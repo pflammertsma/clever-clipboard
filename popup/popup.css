@@ -232,7 +232,18 @@ header {
   background: rgba(255, 255, 255, 0.1);
 }
 
+.action-btn.loading svg {
+  animation: spin 1s linear infinite;
+  pointer-events: none; /* Block clicking while loading */
+}
+
+@keyframes spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
 footer {
+
   display: flex;
   gap: 12px;
   margin-top: auto;

@@ -6,6 +6,19 @@ const escapeHtml = (text) => {
   return div.innerHTML;
 };
 
+// Toggle loading state of the sync button
+const setIsLoading = (isLoading) => {
+  const syncBtn = document.getElementById('manualSyncBtn');
+  if (!syncBtn) return;
+  
+  if (isLoading) {
+    syncBtn.classList.add('loading');
+  } else {
+    syncBtn.classList.remove('loading');
+  }
+};
+
+
 // Render history list from array
 const renderHistory = (history) => {
   const historyList = document.getElementById('historyList');
@@ -84,25 +97,37 @@ const renderHistory = (history) => {
 };
 
 // Process read clipboard text and save to storage
-const processClipboardText = (content, type = 'text', passedHash = null, bypassDeletions = false) => {
+const processClipboardContent = (content, type = 'text', passedHash = null, bypassDeletions = false, highRes = null) => {
   if (!content || content.trim() === '') return;
 
   const contentHash = passedHash || getHash(content);
 
-  addClipToStorage(type, content, contentHash, null, { bypassDeletions }, (success) => {
+  addClipToStorage(type, content, contentHash, highRes, { bypassDeletions }, (success) => {
     if (success) {
       console.log('Clipboard auto-saved to extension storage');
       loadHistory(); // Reload history and render it
     }
+    const syncBtn = document.getElementById('manualSyncBtn');
+    if (syncBtn) syncBtn.classList.remove('loading');
   });
-};
 
+};
 
 // Check clipboard and sync with storage
 const checkClipboardAndSync = (bypassDeletions = false) => {
+  setIsLoading(true);
+
   const statusBadge = document.getElementById('statusBadge');
 
+
   if (!navigator.clipboard || !navigator.clipboard.read) {
+    setIsLoading(false);
+    if (statusBadge) {
+
+      statusBadge.textContent = 'Sync Not Supported';
+      statusBadge.style.display = 'inline-block';
+      statusBadge.className = 'status-badge error';
+    }
     console.log('Clipboard reading not supported');
     return;
   }
@@ -122,9 +147,7 @@ const checkClipboardAndSync = (bypassDeletions = false) => {
             const contentHash = getHash(highResBase64);
 
             createThumbnail(highResBase64, (compressedBase64) => {
-              chrome.storage.local.set({ [`image_${contentHash}`]: highResBase64 }, () => {
-                processClipboardText(compressedBase64, 'image', contentHash, bypassDeletions);
-              });
+              processClipboardContent(compressedBase64, 'image', contentHash, bypassDeletions, highResBase64);
             });
 
           };
@@ -136,18 +159,21 @@ const checkClipboardAndSync = (bypassDeletions = false) => {
       else if (textType) {
         item.getType(textType).then((blob) => {
           blob.text().then((text) => {
-            processClipboardText(text, 'text', null, bypassDeletions);
+            processClipboardContent(text, 'text', null, bypassDeletions);
           });
         });
         found = true;
         break;
       }
     }
+    if (!found) {
+      setIsLoading(false);
+    }
   }).catch((err) => {
     console.log('Advanced read() failed, falling back to readText() or textarea fallback...', err);
 
     navigator.clipboard.readText().then((text) => {
-      processClipboardText(text, 'text', null, bypassDeletions);
+      processClipboardContent(text, 'text', null, bypassDeletions);
     }).catch((txtErr) => {
       console.log('Modern readText failed, trying textarea fallback:', txtErr);
 
@@ -162,14 +188,20 @@ const checkClipboardAndSync = (bypassDeletions = false) => {
         document.body.removeChild(pasteArea);
 
         if (text) {
-          processClipboardText(text, 'text', null, bypassDeletions);
+          processClipboardContent(text, 'text', null, bypassDeletions);
         } else {
+          setIsLoading(false);
+
+
           if (statusBadge) {
             statusBadge.textContent = 'Clipboard Read Blocked';
             statusBadge.style.display = 'inline-block';
           }
         }
       } catch (fallbackErr) {
+        setIsLoading(false);
+
+
         console.error('All clipboard reads and fallbacks failed:', fallbackErr);
         if (statusBadge) {
           statusBadge.textContent = 'Clipboard Read Blocked';
