@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Clever Clipboard",
-  "version": "1.0",
+  "version": "1.1",
   "description": "A beautiful, premium clipboard manager for Chrome.",
   "permissions": [
     "clipboardRead",
@@ -10,7 +10,9 @@
     "scripting",
     "activeTab",
     "unlimitedStorage",
-    "alarms"
+    "alarms",
+    "offscreen"
+
 
   ],
   "action": {

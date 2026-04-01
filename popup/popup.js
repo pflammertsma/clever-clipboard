@@ -1,13 +1,3 @@
-// Helper to compute are simple hash for de-duplicating deleted items
-const getHash = (str) => {
-  let hash = 0;
-  for (let i = 0; i < str.length; i++) {
-    const char = str.charCodeAt(i);
-    hash = ((hash << 5) - hash) + char;
-    hash = hash & hash; // Convert to 32bit integer
-  }
-  return hash.toString(16);
-};
 
 // Helper to escape HTML to prevent injection
 const escapeHtml = (text) => {
@@ -33,7 +23,7 @@ const renderHistory = (history) => {
   historyList.innerHTML = ''; // Clear
   history.forEach((item, index) => {
     const isImage = typeof item === 'object' && item.type === 'image';
-    const content = typeof item === 'object' ? item.content : item; 
+    const content = typeof item === 'object' ? item.content : item;
     let displayContent = '';
 
     const timeString = (typeof item === 'object' && item.timestamp) ? new Date(item.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Recent';
@@ -95,40 +85,18 @@ const renderHistory = (history) => {
 
 // Process read clipboard text and save to storage
 const processClipboardText = (content, type = 'text', passedHash = null, bypassDeletions = false) => {
-  const statusBadge = document.getElementById('statusBadge');
-
-  if (!content || content.trim() === '') {
-    return;
-  }
+  if (!content || content.trim() === '') return;
 
   const contentHash = passedHash || getHash(content);
 
-  chrome.storage.local.get(['history', 'deletedHashes'], (result) => {
-    const history = result.history || [];
-    const deletedHashes = result.deletedHashes || [];
-
-    if (!bypassDeletions && deletedHashes.includes(contentHash)) {
-      console.log('Skipping item because it was previously deleted. Cannot let it reappear.');
-      return;
-    }
-
-
-    if (history.length > 0 && typeof history[0] === 'object' && history[0].content === content) {
-      return;
-    }
-
-    history.unshift({ type, content, hash: contentHash, timestamp: new Date().toISOString() });
-
-    if (history.length > 50) {
-      history.pop();
-    }
-
-    chrome.storage.local.set({ history }, () => {
+  addClipToStorage(type, content, contentHash, null, { bypassDeletions }, (success) => {
+    if (success) {
       console.log('Clipboard auto-saved to extension storage');
-      renderHistory(history);
-    });
+      loadHistory(); // Reload history and render it
+    }
   });
 };
+
 
 // Check clipboard and sync with storage
 const checkClipboardAndSync = (bypassDeletions = false) => {
@@ -153,46 +121,19 @@ const checkClipboardAndSync = (bypassDeletions = false) => {
             const highResBase64 = e.target.result;
             const contentHash = getHash(highResBase64);
 
-            const img = new Image();
-            img.onload = () => {
-              const canvas = document.createElement('canvas');
-              const maxSize = 200; // Thumbnail max bound
-              let width = img.width;
-              let height = img.height;
-
-              if (width > height) {
-                if (width > maxSize) {
-                  height *= maxSize / width;
-                  width = maxSize;
-                }
-              } else {
-                if (height > maxSize) {
-                  width *= maxSize / height;
-                  height = maxSize;
-                }
-              }
-
-              canvas.width = width;
-              canvas.height = height;
-              const ctx = canvas.getContext('2d');
-              ctx.drawImage(img, 0, 0, width, height);
-
-              // Use JPEG for significantly smaller Base64 size
-              const compressedBase64 = canvas.toDataURL('image/jpeg', 0.8); 
-              
-              // Save high-resolution separately, and thumbnail in history list
+            createThumbnail(highResBase64, (compressedBase64) => {
               chrome.storage.local.set({ [`image_${contentHash}`]: highResBase64 }, () => {
                 processClipboardText(compressedBase64, 'image', contentHash, bypassDeletions);
               });
-            };
-            img.src = highResBase64;
+            });
+
           };
           reader.readAsDataURL(blob);
         });
         found = true;
         break;
       }
- else if (textType) {
+      else if (textType) {
         item.getType(textType).then((blob) => {
           blob.text().then((text) => {
             processClipboardText(text, 'text', null, bypassDeletions);
@@ -209,7 +150,7 @@ const checkClipboardAndSync = (bypassDeletions = false) => {
       processClipboardText(text, 'text', null, bypassDeletions);
     }).catch((txtErr) => {
       console.log('Modern readText failed, trying textarea fallback:', txtErr);
-      
+
       try {
         const pasteArea = document.createElement('textarea');
         pasteArea.style.position = 'absolute';
@@ -244,10 +185,10 @@ const loadHistory = () => {
   chrome.storage.local.get(['history', 'expirationTimeout'], (result) => {
     const history = result.history || [];
     const expirationTimeout = result.expirationTimeout || 15; // Minutes
-    
+
     const now = Date.now();
     const timeoutMs = expirationTimeout * 60 * 1000;
-    
+
     const expiredItems = history.filter(item => {
       if (typeof item === 'object' && item.timestamp) {
         const itemTime = new Date(item.timestamp).getTime();
@@ -266,7 +207,7 @@ const loadHistory = () => {
 
     if (expiredItems.length > 0) {
       console.log(`Pruning ${expiredItems.length} expired items from history`);
-      
+
       // Clean up high-res images from storage
       expiredItems.forEach(item => {
         if (item.type === 'image' && item.hash) {
@@ -300,7 +241,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const current = settingsDropdown.style.display;
       settingsDropdown.style.display = current === 'flex' ? 'none' : 'flex';
     });
-    
+
     document.addEventListener('click', (e) => {
       if (settingsDropdown && !settingsDropdown.contains(e.target) && e.target !== settingsBtn && !settingsBtn.contains(e.target)) {
         settingsDropdown.style.display = 'none';
@@ -348,7 +289,7 @@ document.addEventListener('DOMContentLoaded', () => {
       checkClipboardAndSync(true); // Bypass deleted hashes!
     });
   }
-  
+
   const clearSearchBtn = document.getElementById('clearSearchBtn');
 
   const updateClearButton = () => {
@@ -488,110 +429,110 @@ document.addEventListener('DOMContentLoaded', () => {
           chrome.scripting.executeScript({
             target: { tabId: activeTab.id, allFrames: true },
             func: async (contentToInsert, isImageItem) => {
-            let activeEl = document.activeElement;
+              let activeEl = document.activeElement;
 
-            if (!activeEl || activeEl === document.body) {
-              activeEl = document.querySelector('div[data-lexical-editor="true"]') || 
-                         document.querySelector('div[contenteditable="true"]') || 
-                         document.querySelector('textarea:not([style*="display: none"])') || 
-                         document.querySelector('input[type="text"]');
-            }
-
-            if (!activeEl) return false;
-
-            if (isImageItem) {
-              const targetEl = (activeEl && activeEl.isContentEditable) ? activeEl : document.body;
-              targetEl.focus();
-
-              try {
-                const response = await fetch(contentToInsert);
-                const blob = await response.blob();
-                const file = new File([blob], 'screenshot.jpg', { type: 'image/jpeg' });
-                const dataTransfer = new DataTransfer();
-                dataTransfer.items.add(file);
-
-                const pasteEvent = new ClipboardEvent('paste', {
-                  clipboardData: dataTransfer,
-                  bubbles: true,
-                  cancelable: true
-                });
-
-                targetEl.dispatchEvent(pasteEvent);
-                return true;
-              } catch (err) {
-                console.error('Failed to simulate image paste:', err);
-                return document.execCommand('insertImage', false, contentToInsert); // Fallback
+              if (!activeEl || activeEl === document.body) {
+                activeEl = document.querySelector('div[data-lexical-editor="true"]') ||
+                  document.querySelector('div[contenteditable="true"]') ||
+                  document.querySelector('textarea:not([style*="display: none"])') ||
+                  document.querySelector('input[type="text"]');
               }
-            } else {
-              if (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.isContentEditable) {
-                activeEl.focus(); // Ensure it takes focus
-                
-                if (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA') {
-                  const start = activeEl.selectionStart;
-                  const end = activeEl.selectionEnd;
-                  const val = activeEl.value;
 
-                  if (start !== undefined && end !== undefined) {
-                    activeEl.value = val.substring(0, start) + contentToInsert + val.substring(end);
-                    activeEl.selectionStart = activeEl.selectionEnd = start + contentToInsert.length;
-                  } else {
-                    activeEl.value += contentToInsert;
-                  }
-                } else if (activeEl.isContentEditable) {
+              if (!activeEl) return false;
+
+              if (isImageItem) {
+                const targetEl = (activeEl && activeEl.isContentEditable) ? activeEl : document.body;
+                targetEl.focus();
+
+                try {
+                  const response = await fetch(contentToInsert);
+                  const blob = await response.blob();
+                  const file = new File([blob], 'screenshot.jpg', { type: 'image/jpeg' });
                   const dataTransfer = new DataTransfer();
-                  dataTransfer.setData('text/plain', contentToInsert);
+                  dataTransfer.items.add(file);
 
-                  const event = new InputEvent('input', {
-                    inputType: 'insertText',
-                    data: contentToInsert,
-                    dataTransfer: dataTransfer,
+                  const pasteEvent = new ClipboardEvent('paste', {
+                    clipboardData: dataTransfer,
                     bubbles: true,
-                    cancelable: true,
+                    cancelable: true
                   });
 
-                  activeEl.dispatchEvent(event);
-                  
-                  if (!activeEl.textContent.includes(contentToInsert)) {
-                     document.execCommand('insertText', false, contentToInsert);
-                  }
+                  targetEl.dispatchEvent(pasteEvent);
+                  return true;
+                } catch (err) {
+                  console.error('Failed to simulate image paste:', err);
+                  return document.execCommand('insertImage', false, contentToInsert); // Fallback
                 }
-
-                activeEl.dispatchEvent(new Event('input', { bubbles: true }));
-                return true;
               } else {
-                return document.execCommand('insertText', false, contentToInsert);
+                if (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.isContentEditable) {
+                  activeEl.focus(); // Ensure it takes focus
+
+                  if (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA') {
+                    const start = activeEl.selectionStart;
+                    const end = activeEl.selectionEnd;
+                    const val = activeEl.value;
+
+                    if (start !== undefined && end !== undefined) {
+                      activeEl.value = val.substring(0, start) + contentToInsert + val.substring(end);
+                      activeEl.selectionStart = activeEl.selectionEnd = start + contentToInsert.length;
+                    } else {
+                      activeEl.value += contentToInsert;
+                    }
+                  } else if (activeEl.isContentEditable) {
+                    const dataTransfer = new DataTransfer();
+                    dataTransfer.setData('text/plain', contentToInsert);
+
+                    const event = new InputEvent('input', {
+                      inputType: 'insertText',
+                      data: contentToInsert,
+                      dataTransfer: dataTransfer,
+                      bubbles: true,
+                      cancelable: true,
+                    });
+
+                    activeEl.dispatchEvent(event);
+
+                    if (!activeEl.textContent.includes(contentToInsert)) {
+                      document.execCommand('insertText', false, contentToInsert);
+                    }
+                  }
+
+                  activeEl.dispatchEvent(new Event('input', { bubbles: true }));
+                  return true;
+                } else {
+                  return document.execCommand('insertText', false, contentToInsert);
+                }
+              }
+            },
+            args: [contentToInject, isImage]
+          }).then((results) => {
+            const success = results && results.some(r => r.result === true);
+
+            if (success) {
+              console.log('Insertion successful');
+              window.close();
+            } else {
+              console.log('No text field modified');
+              const statusBadge = document.getElementById('statusBadge');
+              if (statusBadge) {
+                statusBadge.textContent = 'No text field found';
+                statusBadge.className = 'status-badge error';
+                statusBadge.style.display = 'inline-block';
               }
             }
-          },
-          args: [contentToInject, isImage]
-        }).then((results) => {
-          const success = results && results.some(r => r.result === true);
-
-          if (success) {
-            console.log('Insertion successful');
-            window.close();
-          } else {
-            console.log('No text field modified');
+          }).catch((err) => {
+            console.error('Failed to inject script:', err);
             const statusBadge = document.getElementById('statusBadge');
             if (statusBadge) {
-              statusBadge.textContent = 'No text field found';
+              if (err && err.message && err.message.includes('policy')) {
+                statusBadge.textContent = 'Blocked by Site Policy';
+              } else {
+                statusBadge.textContent = 'Unsupported Page';
+              }
               statusBadge.className = 'status-badge error';
               statusBadge.style.display = 'inline-block';
             }
-          }
-        }).catch((err) => {
-          console.error('Failed to inject script:', err);
-          const statusBadge = document.getElementById('statusBadge');
-          if (statusBadge) {
-            if (err && err.message && err.message.includes('policy')) {
-              statusBadge.textContent = 'Blocked by Site Policy';
-            } else {
-              statusBadge.textContent = 'Unsupported Page';
-            }
-            statusBadge.className = 'status-badge error';
-            statusBadge.style.display = 'inline-block';
-          }
-        });
+          });
         }; // End of doInject
 
         if (isImage && itemHash) {
