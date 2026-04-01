@@ -278,9 +278,20 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     if (autoSync) {
-      setTimeout(() => {
-        checkClipboardAndSync();
-      }, 150);
+      chrome.storage.local.get(['lastBackgroundSyncTime', 'offscreenMode'], (timeResult) => {
+        const lastCheck = timeResult.lastBackgroundSyncTime || 0;
+        const isAlive = (Date.now() - lastCheck) < 6000; // Check if last sync was ~ within 6 seconds
+        const offscreenMode = timeResult.offscreenMode || 'text_only';
+
+        if (!isAlive || offscreenMode === 'text_only') {
+          console.log('[Popup] Offscreen dormant or text-only (needs image capture in popup).');
+          setTimeout(() => {
+            checkClipboardAndSync();
+          }, 150);
+        } else {
+          console.log('[Popup] Offscreen alive for images—skipping popup read.');
+        }
+      });
     }
   });
 

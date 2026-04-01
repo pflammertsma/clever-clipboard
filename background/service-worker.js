@@ -8,18 +8,26 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === 'NEW_CLIP') {
     handleNewClip(message.contentType || 'text', message.content, message.hash, message.highRes);
     sendResponse({ status: 'ok' });
+  } else if (message.type === 'HEARTBEAT') {
+    chrome.storage.local.set({ lastBackgroundSyncTime: Date.now() });
+    sendResponse({ status: 'ok' });
   }
 });
 
 async function ensureOffscreen() {
   if (await chrome.offscreen.hasDocument()) return;
   try {
+    const mode = 'text_only'; // Options: 'all', 'text_only', 'disabled'
+    chrome.storage.local.set({ offscreenMode: mode });
+    
     await chrome.offscreen.createDocument({
-      url: 'offscreen/offscreen.html',
+      url: `offscreen/offscreen.html?mode=${mode}`,
       reasons: ['CLIPBOARD'],
-      justification: 'Monitoring clipboard transitions'
+      justification: `Monitoring clipboard transitions in ${mode} mode`
     });
-    console.log('[Service Worker] Created offscreen document');
+
+    console.log(`[Service Worker] Created offscreen document in ${mode} mode`);
+
   } catch (err) {
     console.error('[Service Worker] Failed to create offscreen document:', err);
   }
@@ -100,7 +108,7 @@ function pruneExpired() {
 
     if (expiredItems.length > 0) {
       console.log(`[Service Worker] Pruning ${expiredItems.length} expired items from history`);
-      
+
       expiredItems.forEach(item => {
         if (item.type === 'image' && item.hash) {
           chrome.storage.local.remove(`image_${item.hash}`);
