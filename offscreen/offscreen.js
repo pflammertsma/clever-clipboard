@@ -26,6 +26,10 @@ pasteTarget.addEventListener('paste', (e) => {
 
   if (CURRENT_MODE === MODES.DISABLED) return;
 
+  // A file copied in the OS file manager also carries its name as text.
+  // Files are captured by the popup, so don't record that name as a text clip.
+  if (hasCopiedFiles(e.clipboardData)) return;
+
   // Use faster, sandboxed TEXT_ONLY retrieval if requested
   if (CURRENT_MODE === MODES.TEXT_ONLY) {
     const text = e.clipboardData.getData('text/plain');

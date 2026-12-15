@@ -9,6 +9,17 @@ const getHash = (str) => {
   return hash.toString(16);
 };
 
+// True when a paste carries files copied in the OS file manager.
+// A copied bitmap (such as a screenshot) also shows up as a single file, which
+// Chrome names 'image.png'; that case is left to the image clip handling.
+// Only file metadata is inspected here, never the contents.
+const hasCopiedFiles = (clipboardData) => {
+  const files = clipboardData && clipboardData.files;
+  if (!files || files.length === 0) return false;
+  const isBitmap = files.length === 1 && files[0].type === 'image/png' && files[0].name === 'image.png';
+  return !isBitmap;
+};
+
 // Shared Thumbnail creation utility for base64 images
 const createThumbnail = (fullResBase64, callback) => {
   const img = new Image();
@@ -68,9 +79,10 @@ const addClipToStorage = (type, content, hash, highRes, options = {}, callback) 
 
     const newClip = {
       type: type,
-      content: content, // Thumbnail for image, textual payload for strings
+      content: content, // Thumbnail for image, file name for files, textual payload for strings
       timestamp: Date.now(),
-      hash: hash
+      hash: hash,
+      ...(options.extra || {}) // Extra metadata, such as file size and MIME type
     };
 
     history.unshift(newClip);

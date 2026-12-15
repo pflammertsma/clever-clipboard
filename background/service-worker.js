@@ -1,3 +1,5 @@
+importScripts('/filestore.js');
+
 chrome.runtime.onInstalled.addListener(async () => {
   console.log('Clever Clipboard Service Worker Activated');
   chrome.alarms.create('checkExpiry', { periodInMinutes: 1 });
@@ -116,5 +118,8 @@ function pruneExpired() {
       });
       chrome.storage.local.set({ history: activeItems });
     }
+
+    // Drop stored files that no longer have a history entry
+    sweepFileRecords(activeItems).catch(err => console.error('[Service Worker] File sweep failed:', err));
   });
 }

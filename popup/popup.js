@@ -6,6 +6,15 @@ const escapeHtml = (text) => {
   return div.innerHTML;
 };
 
+// Show a short message in the header status badge
+const showStatus = (text, kind = 'error') => {
+  const statusBadge = document.getElementById('statusBadge');
+  if (!statusBadge) return;
+  statusBadge.textContent = text;
+  statusBadge.className = `status-badge ${kind}`;
+  statusBadge.style.display = 'inline-block';
+};
+
 // Toggle loading state of the sync button
 const setIsLoading = (isLoading) => {
   const syncBtn = document.getElementById('manualSyncBtn');
@@ -28,7 +37,7 @@ const renderHistory = (history) => {
     historyList.innerHTML = `
       <div class="empty-state glass" style="padding: 20px; text-align: center; color: #94a3b8; border-radius: 12px;">
         <p style="margin-bottom: 8px;">No items in history.</p>
-        <span style="font-size: 12px;">Copied text or images will appear here. They are only stored locally and expire based on your settings.</span>
+        <span style="font-size: 12px;">Copied text or images will appear here. To add a copied file, press Cmd/Ctrl+V in this popup. Clips are only stored locally and expire based on your settings.</span>
       </div>`;
     return;
   }
@@ -36,6 +45,7 @@ const renderHistory = (history) => {
   historyList.innerHTML = ''; // Clear
   history.forEach((item, index) => {
     const isImage = typeof item === 'object' && item.type === 'image';
+    const isFile = typeof item === 'object' && item.type === 'file';
     const content = typeof item === 'object' ? item.content : item;
     let displayContent = '';
 
@@ -54,6 +64,20 @@ const renderHistory = (history) => {
           </span>
         </div>
       `;
+    } else if (isFile) {
+      const details = [formatFileSize(item.size || 0), item.mime].filter(Boolean).join(' · ');
+      displayContent = `
+        <div class="file-clip">
+          <svg class="file-icon" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+            <polyline points="14 2 14 8 20 8"></polyline>
+          </svg>
+          <div class="file-meta">
+            <p class="file-name">${escapeHtml(content)}</p>
+            <span class="file-details">${escapeHtml(details)}</span>
+          </div>
+        </div>
+      `;
     } else {
       displayContent = `<p class="snippet">${escapeHtml(content)}</p>`;
     }
@@ -61,6 +85,7 @@ const renderHistory = (history) => {
     const itemDiv = document.createElement('div');
     itemDiv.className = 'history-item glass';
     itemDiv.setAttribute('data-id', index);
+    itemDiv.setAttribute('data-type', isImage ? 'image' : (isFile ? 'file' : 'text'));
     if (typeof item === 'object' && item.hash) {
       itemDiv.setAttribute('data-hash', item.hash);
     }
@@ -111,6 +136,103 @@ const processClipboardContent = (content, type = 'text', passedHash = null, bypa
     if (syncBtn) syncBtn.classList.remove('loading');
   });
 
+};
+
+// --- Copied files ---------------------------------------------------------
+// navigator.clipboard.read() does not expose files copied in the OS file
+// manager, but a paste event does. Files are therefore captured from paste
+// events: a real Cmd/Ctrl+V in the popup, or a programmatic paste into a
+// hidden element when the popup opens.
+
+let activeFileProbe = null;        // Hidden element used for a programmatic paste
+let probeBypassDeletions = false;  // Whether the running probe may re-add deleted files
+let lastPasteHadFiles = false;     // Set synchronously by the paste listener
+
+const addClipAsync = (type, content, hash, options) => new Promise((resolve) => {
+  addClipToStorage(type, content, hash, null, options, resolve);
+});
+
+// Save pasted files to the file store and add them to the history
+const captureFiles = async (files, bypassDeletions) => {
+  let saved = 0;
+  let problem = '';
+
+  for (const file of files) {
+    if (file.size > MAX_FILE_BYTES) {
+      problem = `File too large (max ${formatFileSize(MAX_FILE_BYTES)})`;
+      continue;
+    }
+
+    try {
+      const buffer = await file.arrayBuffer();
+      const hash = await getFileHash(buffer);
+      const mime = file.type || '';
+
+      await putFileRecord({ hash, name: file.name, mime, size: file.size, buffer });
+      const added = await addClipAsync('file', file.name, hash, {
+        bypassDeletions,
+        extra: { size: file.size, mime }
+      });
+      if (added) saved++;
+    } catch (err) {
+      // Folders and files that vanished since they were copied end up here
+      console.error('Failed to read copied file:', file.name, err);
+      problem = `Couldn't read ${file.name}`;
+    }
+  }
+
+  if (saved > 0) loadHistory();
+
+  if (problem) {
+    showStatus(problem, 'error');
+  } else if (saved > 0) {
+    showStatus(saved === 1 ? 'File saved' : `${saved} files saved`, 'success');
+  }
+};
+
+document.addEventListener('paste', (e) => {
+  const fromProbe = activeFileProbe !== null && e.target === activeFileProbe;
+
+  if (hasCopiedFiles(e.clipboardData)) {
+    e.preventDefault();
+    e.stopPropagation();
+    lastPasteHadFiles = true;
+    // A real Cmd/Ctrl+V is explicit, so it may bring back a deleted file
+    const bypassDeletions = fromProbe ? probeBypassDeletions : true;
+    captureFiles(Array.from(e.clipboardData.files), bypassDeletions);
+  } else if (fromProbe) {
+    e.preventDefault(); // Never let text land in the hidden probe element
+  }
+}, true);
+
+// Programmatically paste into a hidden element to look for copied files.
+// Returns true if the clipboard held files (they are saved asynchronously).
+const probeClipboardForFiles = (bypassDeletions = false) => {
+  const previouslyFocused = document.activeElement;
+  const probe = document.createElement('div');
+  probe.contentEditable = 'true';
+  probe.style.position = 'absolute';
+  probe.style.left = '-9999px';
+  document.body.appendChild(probe);
+
+  lastPasteHadFiles = false;
+  activeFileProbe = probe;
+  probeBypassDeletions = bypassDeletions;
+
+  try {
+    probe.focus();
+    document.execCommand('paste');
+  } catch (err) {
+    console.log('File probe paste failed:', err);
+  } finally {
+    activeFileProbe = null;
+    probe.remove();
+    if (previouslyFocused && previouslyFocused !== document.body && previouslyFocused.focus) {
+      previouslyFocused.focus();
+    }
+  }
+
+  return lastPasteHadFiles;
 };
 
 // Check clipboard and sync with storage
@@ -250,8 +372,180 @@ const loadHistory = () => {
       chrome.storage.local.set({ history: activeItems });
     }
 
+    // Drop stored files that no longer have a history entry
+    sweepFileRecords(activeItems).catch(err => console.error('File sweep failed:', err));
+
     renderHistory(activeItems);
   });
+};
+
+// --- Inserting files into a page -------------------------------------------
+
+// Injected into every frame to find the one that should receive the file.
+// Returns 3 for a focused editor, 2 for any editor, 1 for a file input, 0 for none.
+const probeAttachTarget = () => {
+  const isEditable = (el) => !!el && (el.isContentEditable || el.tagName === 'TEXTAREA' ||
+    (el.tagName === 'INPUT' && ['text', 'search', 'url', 'email'].includes(el.type)));
+
+  let active = document.activeElement;
+  while (active && active.shadowRoot && active.shadowRoot.activeElement) {
+    active = active.shadowRoot.activeElement;
+  }
+
+  if (isEditable(active)) return 3;
+  if (document.querySelector('[contenteditable]:not([contenteditable="false"]), textarea')) return 2;
+  if (document.querySelector('input[type="file"]')) return 1;
+  return 0;
+};
+
+// Injected into the chosen frame. Tries, in order: a synthetic paste, a
+// synthetic drag-and-drop, and filling the page's own file input. Returns the
+// name of the method the page accepted, or null if none applied.
+const attachFileInPage = (base64, name, mime) => {
+  // Decoded by hand because a page's CSP can block fetch() of data: URLs
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+
+  const file = new File([bytes], name, { type: mime || 'application/octet-stream', lastModified: Date.now() });
+  const makeTransfer = () => {
+    const dataTransfer = new DataTransfer();
+    dataTransfer.items.add(file);
+    return dataTransfer;
+  };
+
+  const isEditable = (el) => !!el && (el.isContentEditable || el.tagName === 'TEXTAREA' ||
+    (el.tagName === 'INPUT' && ['text', 'search', 'url', 'email'].includes(el.type)));
+
+  let target = document.activeElement;
+  while (target && target.shadowRoot && target.shadowRoot.activeElement) {
+    target = target.shadowRoot.activeElement;
+  }
+  if (!isEditable(target)) {
+    target = document.querySelector('div[data-lexical-editor="true"]') ||
+      document.querySelector('[contenteditable]:not([contenteditable="false"])') ||
+      document.querySelector('textarea:not([style*="display: none"])');
+  }
+
+  if (target) {
+    target.focus();
+
+    // 1. Paste. Pages that take pasted attachments cancel the event.
+    const pasteEvent = new ClipboardEvent('paste', {
+      clipboardData: makeTransfer(),
+      bubbles: true,
+      cancelable: true,
+      composed: true
+    });
+    if (!target.dispatchEvent(pasteEvent)) return 'paste';
+
+    // 2. Drag and drop onto the editor.
+    const rect = target.getBoundingClientRect();
+    const clientX = rect.left + rect.width / 2;
+    const clientY = rect.top + rect.height / 2;
+    const dataTransfer = makeTransfer();
+    const fire = (el, type) => el.dispatchEvent(new DragEvent(type, {
+      dataTransfer,
+      clientX,
+      clientY,
+      bubbles: true,
+      cancelable: true,
+      composed: true
+    }));
+
+    fire(target, 'dragenter');
+    fire(target, 'dragover');
+    // Some pages cover the editor with a drop zone once a drag starts
+    const dropTarget = document.elementFromPoint(clientX, clientY) || target;
+    if (dropTarget !== target) {
+      fire(dropTarget, 'dragenter');
+      fire(dropTarget, 'dragover');
+    }
+    if (!fire(dropTarget, 'drop')) return 'drop';
+    fire(dropTarget, 'dragleave'); // Dismiss any drop zone that was shown
+  }
+
+  // 3. The page's own file input.
+  const accepts = (input) => {
+    const accept = (input.accept || '').trim().toLowerCase();
+    if (!accept) return true;
+    return accept.split(',').map(token => token.trim()).some((token) => {
+      if (token.startsWith('.')) return name.toLowerCase().endsWith(token);
+      if (token.endsWith('/*')) return (mime || '').toLowerCase().startsWith(token.slice(0, -1));
+      return (mime || '').toLowerCase() === token;
+    });
+  };
+
+  const usable = (input) => !input.disabled && accepts(input);
+  let fileInput = null;
+
+  // Prefer the input closest to the editor, such as the one in the same composer
+  for (let scope = target && target.parentElement; scope && !fileInput; scope = scope.parentElement) {
+    fileInput = Array.from(scope.querySelectorAll('input[type="file"]')).find(usable) || null;
+  }
+  if (!fileInput) {
+    fileInput = Array.from(document.querySelectorAll('input[type="file"]')).find(usable) || null;
+  }
+
+  if (fileInput) {
+    fileInput.files = makeTransfer().files;
+    fileInput.dispatchEvent(new Event('input', { bubbles: true }));
+    fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+    return 'input';
+  }
+
+  return null;
+};
+
+const bufferToBase64 = (buffer) => new Promise((resolve, reject) => {
+  const reader = new FileReader();
+  reader.onload = () => resolve(reader.result.substring(reader.result.indexOf(',') + 1));
+  reader.onerror = () => reject(reader.error);
+  reader.readAsDataURL(new Blob([buffer]));
+});
+
+// Insert a stored file into the active tab as an attachment
+const insertFileIntoTab = async (tab, hash) => {
+  try {
+    const record = hash ? await getFileRecord(hash) : null;
+    if (!record) {
+      showStatus('File no longer available', 'error');
+      return;
+    }
+
+    // Find the frame first, so the file is sent to one frame only
+    const probes = await chrome.scripting.executeScript({
+      target: { tabId: tab.id, allFrames: true },
+      func: probeAttachTarget
+    });
+    const best = (probes || [])
+      .filter(probe => probe.result > 0)
+      .sort((a, b) => (b.result - a.result) || (a.frameId - b.frameId))[0];
+
+    if (!best) {
+      showStatus('No attachment field found', 'error');
+      return;
+    }
+
+    const base64 = await bufferToBase64(record.buffer);
+    const results = await chrome.scripting.executeScript({
+      target: { tabId: tab.id, frameIds: [best.frameId] },
+      func: attachFileInPage,
+      args: [base64, record.name, record.mime]
+    });
+    const method = results && results[0] && results[0].result;
+
+    if (method) {
+      console.log(`File handed to page via ${method}`);
+      window.close();
+    } else {
+      showStatus('Page did not accept the file', 'error');
+    }
+  } catch (err) {
+    console.error('Failed to insert file:', err);
+    const blockedByPolicy = err && err.message && err.message.includes('policy');
+    showStatus(blockedByPolicy ? 'Blocked by Site Policy' : 'Unsupported Page', 'error');
+  }
 };
 
 document.addEventListener('DOMContentLoaded', () => {
@@ -315,21 +609,29 @@ document.addEventListener('DOMContentLoaded', () => {
         const isAlive = (Date.now() - lastCheck) < 6000; // Check if last sync was ~ within 6 seconds
         const offscreenMode = timeResult.offscreenMode || 'text_only';
 
-        if (!isAlive || offscreenMode === 'text_only') {
-          console.log('[Popup] Offscreen dormant or text-only (needs image capture in popup).');
-          setTimeout(() => {
+        const needsPopupRead = !isAlive || offscreenMode === 'text_only';
+
+        setTimeout(() => {
+          // Copied files are only ever captured here, never by the offscreen document
+          if (probeClipboardForFiles(false)) {
+            console.log('[Popup] Copied file found on clipboard.');
+          } else if (needsPopupRead) {
+            console.log('[Popup] Offscreen dormant or text-only (needs image capture in popup).');
             checkClipboardAndSync();
-          }, 150);
-        } else {
-          console.log('[Popup] Offscreen alive for images—skipping popup read.');
-        }
+          } else {
+            console.log('[Popup] Offscreen alive for images—skipping popup read.');
+          }
+        }, 150);
       });
     }
   });
 
   if (manualSyncBtn) {
     manualSyncBtn.addEventListener('click', () => {
-      checkClipboardAndSync(true); // Bypass deleted hashes!
+      // Bypass deleted hashes! Copied files take priority over their text form.
+      if (!probeClipboardForFiles(true)) {
+        checkClipboardAndSync(true);
+      }
     });
   }
 
@@ -348,11 +650,14 @@ document.addEventListener('DOMContentLoaded', () => {
 
     items.forEach(item => {
       const snippetEl = item.querySelector('.snippet');
+      const fileNameEl = item.querySelector('.file-name');
       const isImage = !!item.querySelector('.thumbnail-img');
       let text = '';
 
       if (snippetEl) {
         text = snippetEl.textContent.toLowerCase();
+      } else if (fileNameEl) {
+        text = `${fileNameEl.textContent.toLowerCase()} file attachment`; // Let users search for files by typing 'file'
       } else if (isImage) {
         text = 'image screenshot png jpg'; // Let users search for images by typing 'image'
       }
@@ -401,9 +706,14 @@ document.addEventListener('DOMContentLoaded', () => {
         const deletedItem = history[index];
         if (deletedItem) {
           const content = typeof deletedItem === 'object' ? deletedItem.content : deletedItem;
-          const hash = getHash(content);
+          const isDeletedFile = typeof deletedItem === 'object' && deletedItem.type === 'file';
+          // Files are identified by their content hash, not by their name
+          const hash = isDeletedFile ? deletedItem.hash : getHash(content);
           if (!deletedHashes.includes(hash)) {
             deletedHashes.push(hash);
+          }
+          if (isDeletedFile) {
+            deleteFileRecord(hash).catch(err => console.error('Failed to delete stored file:', err));
           }
         }
 
@@ -418,12 +728,19 @@ document.addEventListener('DOMContentLoaded', () => {
     const snippetEl = item.querySelector('.snippet');
     const imgEl = item.querySelector('.thumbnail-img');
 
-    if (!snippetEl && !imgEl) return;
+    const isFile = item.getAttribute('data-type') === 'file';
+
+    if (!snippetEl && !imgEl && !isFile) return;
 
     const isImage = !!imgEl;
     const content = isImage ? imgEl.src : (snippetEl ? snippetEl.textContent : '');
 
     if (copyBtn) {
+      if (isFile) {
+        showStatus('Files can only be inserted, not copied', 'error');
+        return;
+      }
+
       if (isImage) {
         alert('Copying images back to the clipboard is not yet supported in this UI. Only text is supported.');
         return;
@@ -447,7 +764,7 @@ document.addEventListener('DOMContentLoaded', () => {
       });
     } else {
       // Whole item clicked: Insert into active tab!
-      console.log('Inserting into active tab:', isImage ? 'Image' : content);
+      console.log('Inserting into active tab:', isImage ? 'Image' : (isFile ? 'File' : content));
 
       chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
         const activeTab = tabs[0];
@@ -467,6 +784,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
         const itemHash = item.getAttribute('data-hash');
         let contentToInject = content;
+
+        if (isFile) {
+          insertFileIntoTab(activeTab, itemHash);
+          return;
+        }
 
         const doInject = () => {
           chrome.scripting.executeScript({
@@ -600,6 +922,7 @@ document.addEventListener('DOMContentLoaded', () => {
               keysToDelete.push(key);
             }
           });
+          clearFileRecords().catch(err => console.error('Failed to clear stored files:', err));
           chrome.storage.local.remove(keysToDelete, () => {
             renderHistory([]);
             console.log('History and images cleared');
