@@ -689,10 +689,61 @@ const insertFilesIntoTab = async (tab, files) => {
     }
   } catch (err) {
     console.error('Failed to insert files:', err);
-    const blockedByPolicy = err && err.message && err.message.includes('policy');
-    showStatus(blockedByPolicy ? 'Blocked by Site Policy' : 'Unsupported Page', 'error');
+    showStatus(isBlockedByPolicy(err) ? STATUS_SITE_BLOCKED_FILE : 'Unsupported Page', 'error');
   }
 };
+
+// --- Sites that block extensions ---------------------------------------------
+// An organization's browser policy can stop extensions from running scripts on
+// certain sites. Inserting cannot work there, so the user is pointed to
+// copying the clip and pasting it by hand instead.
+
+const STATUS_SITE_BLOCKED = 'Site blocks extensions. Copy and paste instead.';
+const STATUS_SITE_BLOCKED_FILE = "Site blocks extensions. Files can't be inserted.";
+
+const isBlockedByPolicy = (err) => !!(err && err.message && err.message.includes('policy'));
+
+// --- Copying clips back to the clipboard -------------------------------------
+
+// Briefly swaps the copy button's icon for a green check mark
+const flashCopied = (copyBtn) => {
+  const originalSvg = copyBtn.innerHTML;
+  copyBtn.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="text-green-500"><polyline points="20 6 9 17 4 12"></polyline></svg>`;
+  copyBtn.style.color = '#10b981';
+
+  setTimeout(() => {
+    copyBtn.innerHTML = originalSvg;
+    copyBtn.style.color = '';
+  }, 1500);
+};
+
+// Re-encodes an image data URL as PNG, the image format the clipboard accepts
+const dataUrlToPngBlob = (dataUrl) => new Promise((resolve, reject) => {
+  const img = new Image();
+  img.onload = () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = img.naturalWidth;
+    canvas.height = img.naturalHeight;
+    canvas.getContext('2d').drawImage(img, 0, 0);
+    canvas.toBlob((blob) => {
+      if (blob) resolve(blob);
+      else reject(new Error('PNG encoding failed'));
+    }, 'image/png');
+  };
+  img.onerror = () => reject(new Error('Image could not be decoded'));
+  img.src = dataUrl;
+});
+
+// Full-resolution PNG for an image clip, falling back to its thumbnail
+const getImageClipPng = (hash, thumbnailDataUrl) => new Promise((resolve, reject) => {
+  if (!hash) {
+    dataUrlToPngBlob(thumbnailDataUrl).then(resolve, reject);
+    return;
+  }
+  chrome.storage.local.get([`image_${hash}`], (result) => {
+    dataUrlToPngBlob(result[`image_${hash}`] || thumbnailDataUrl).then(resolve, reject);
+  });
+});
 
 document.addEventListener('DOMContentLoaded', () => {
   console.log('Clever Clipboard Extension Popup Loaded');
@@ -896,20 +947,22 @@ document.addEventListener('DOMContentLoaded', () => {
       }
 
       if (isImage) {
-        alert('Copying images back to the clipboard is not yet supported in this UI. Only text is supported.');
+        console.log('Copying image to clipboard');
+
+        // The PNG is passed as a promise so the write starts within the click
+        const pngBlob = getImageClipPng(item.getAttribute('data-hash'), content);
+        navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })]).then(() => {
+          flashCopied(copyBtn);
+        }).catch((err) => {
+          console.error('Failed to copy image', err);
+          showStatus("Couldn't copy image", 'error');
+        });
         return;
       }
 
       console.log('Copying to clipboard:', content);
 
-      const originalSvg = copyBtn.innerHTML;
-      copyBtn.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="text-green-500"><polyline points="20 6 9 17 4 12"></polyline></svg>`;
-      copyBtn.style.color = '#10b981';
-
-      setTimeout(() => {
-        copyBtn.innerHTML = originalSvg;
-        copyBtn.style.color = '';
-      }, 1500);
+      flashCopied(copyBtn);
 
       navigator.clipboard.writeText(content).then(() => {
         console.log('Success');
@@ -1048,8 +1101,8 @@ document.addEventListener('DOMContentLoaded', () => {
             console.error('Failed to inject script:', err);
             const statusBadge = document.getElementById('statusBadge');
             if (statusBadge) {
-              if (err && err.message && err.message.includes('policy')) {
-                statusBadge.textContent = 'Blocked by Site Policy';
+              if (isBlockedByPolicy(err)) {
+                statusBadge.textContent = STATUS_SITE_BLOCKED;
               } else {
                 statusBadge.textContent = 'Unsupported Page';
               }
