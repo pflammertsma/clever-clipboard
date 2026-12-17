@@ -235,103 +235,138 @@ const probeClipboardForFiles = (bypassDeletions = false) => {
   return lastPasteHadFiles;
 };
 
-// Check clipboard and sync with storage
-const checkClipboardAndSync = (bypassDeletions = false) => {
-  setIsLoading(true);
+// --- Reading the system clipboard -------------------------------------------
+// A read can fail while something else still holds the clipboard, such as an
+// organization's clipboard check dialog. The read is therefore retried for a
+// while before an error is shown. A check that ends in a block is respected:
+// the retries simply run out and the error is shown.
 
-  const statusBadge = document.getElementById('statusBadge');
+const CLIPBOARD_RETRY_DELAYS_MS = [1000, 2000, 3000, 4000, 5000];
+const STATUS_WAITING = 'Waiting for clipboard…';
+const STATUS_BLOCKED = 'Clipboard Read Blocked';
+let clipboardSyncRun = 0; // Identifies the newest sync, so older ones stop quietly
 
+// Resolves after the delay, or sooner once the popup regains focus (which is
+// what happens when a dialog that covered it closes).
+const waitForRetry = (ms) => new Promise((resolve) => {
+  let timer = null;
+  const finish = () => {
+    clearTimeout(timer);
+    window.removeEventListener('focus', onFocus);
+    resolve();
+  };
+  const onFocus = () => {
+    clearTimeout(timer);
+    timer = setTimeout(finish, 200); // Let the clipboard settle first
+  };
+  timer = setTimeout(finish, ms);
+  window.addEventListener('focus', onFocus);
+});
 
-  if (!navigator.clipboard || !navigator.clipboard.read) {
-    setIsLoading(false);
-    if (statusBadge) {
+const readBlobAsDataUrl = (blob) => new Promise((resolve, reject) => {
+  const reader = new FileReader();
+  reader.onload = () => resolve(reader.result);
+  reader.onerror = () => reject(reader.error);
+  reader.readAsDataURL(blob);
+});
 
-      statusBadge.textContent = 'Sync Not Supported';
-      statusBadge.style.display = 'inline-block';
-      statusBadge.className = 'status-badge error';
-    }
-    console.log('Clipboard reading not supported');
-    return;
-  }
+// Reads the clipboard once. Resolves with 'saved' when content was handed to
+// storage, 'empty' when there was nothing to save, or 'failed' when every
+// read method failed.
+const readClipboardOnce = async (bypassDeletions) => {
+  const saveText = (text) => {
+    if (!text || text.trim() === '') return 'empty';
+    processClipboardContent(text, 'text', null, bypassDeletions);
+    return 'saved';
+  };
 
-  navigator.clipboard.read().then((items) => {
-    let found = false;
+  try {
+    const items = await navigator.clipboard.read();
 
     for (const item of items) {
       const imageType = item.types.find(t => t.startsWith('image/'));
       const textType = item.types.find(t => t === 'text/plain');
 
       if (imageType) {
-        item.getType(imageType).then((blob) => {
-          const reader = new FileReader();
-          reader.onload = (e) => {
-            const highResBase64 = e.target.result;
-            const contentHash = getHash(highResBase64);
+        const highResBase64 = await readBlobAsDataUrl(await item.getType(imageType));
+        const contentHash = getHash(highResBase64);
 
-            createThumbnail(highResBase64, (compressedBase64) => {
-              processClipboardContent(compressedBase64, 'image', contentHash, bypassDeletions, highResBase64);
-            });
-
-          };
-          reader.readAsDataURL(blob);
+        createThumbnail(highResBase64, (compressedBase64) => {
+          processClipboardContent(compressedBase64, 'image', contentHash, bypassDeletions, highResBase64);
         });
-        found = true;
-        break;
+        return 'saved';
       }
-      else if (textType) {
-        item.getType(textType).then((blob) => {
-          blob.text().then((text) => {
-            processClipboardContent(text, 'text', null, bypassDeletions);
-          });
-        });
-        found = true;
-        break;
+
+      if (textType) {
+        const blob = await item.getType(textType);
+        return saveText(await blob.text());
       }
     }
-    if (!found) {
-      setIsLoading(false);
-    }
-  }).catch((err) => {
+    return 'empty';
+  } catch (err) {
     console.log('Advanced read() failed, falling back to readText() or textarea fallback...', err);
+  }
 
-    navigator.clipboard.readText().then((text) => {
-      processClipboardContent(text, 'text', null, bypassDeletions);
-    }).catch((txtErr) => {
-      console.log('Modern readText failed, trying textarea fallback:', txtErr);
+  try {
+    return saveText(await navigator.clipboard.readText());
+  } catch (txtErr) {
+    console.log('Modern readText failed, trying textarea fallback:', txtErr);
+  }
 
-      try {
-        const pasteArea = document.createElement('textarea');
-        pasteArea.style.position = 'absolute';
-        pasteArea.style.left = '-9999px';
-        document.body.appendChild(pasteArea);
-        pasteArea.focus();
-        document.execCommand('paste');
-        const text = pasteArea.value;
-        document.body.removeChild(pasteArea);
+  try {
+    const pasteArea = document.createElement('textarea');
+    pasteArea.style.position = 'absolute';
+    pasteArea.style.left = '-9999px';
+    document.body.appendChild(pasteArea);
+    pasteArea.focus();
+    document.execCommand('paste');
+    const text = pasteArea.value;
+    document.body.removeChild(pasteArea);
 
-        if (text) {
-          processClipboardContent(text, 'text', null, bypassDeletions);
-        } else {
-          setIsLoading(false);
+    return text ? saveText(text) : 'failed';
+  } catch (fallbackErr) {
+    console.error('All clipboard reads and fallbacks failed:', fallbackErr);
+    return 'failed';
+  }
+};
 
+// Check clipboard and sync with storage
+const checkClipboardAndSync = async (bypassDeletions = false) => {
+  const run = ++clipboardSyncRun;
+  setIsLoading(true);
 
-          if (statusBadge) {
-            statusBadge.textContent = 'Clipboard Read Blocked';
-            statusBadge.style.display = 'inline-block';
-          }
-        }
-      } catch (fallbackErr) {
-        setIsLoading(false);
+  const statusBadge = document.getElementById('statusBadge');
 
+  if (!navigator.clipboard || !navigator.clipboard.read) {
+    setIsLoading(false);
+    showStatus('Sync Not Supported', 'error');
+    console.log('Clipboard reading not supported');
+    return;
+  }
 
-        console.error('All clipboard reads and fallbacks failed:', fallbackErr);
-        if (statusBadge) {
-          statusBadge.textContent = 'Clipboard Read Blocked';
-          statusBadge.style.display = 'inline-block';
-        }
+  for (let attempt = 0; ; attempt++) {
+    const outcome = await readClipboardOnce(bypassDeletions);
+    if (run !== clipboardSyncRun) return; // A newer sync took over
+
+    if (outcome !== 'failed') {
+      // Clear a waiting or blocked message left by an earlier attempt
+      if (statusBadge && [STATUS_WAITING, STATUS_BLOCKED].includes(statusBadge.textContent)) {
+        statusBadge.style.display = 'none';
       }
-    });
-  });
+      if (outcome === 'empty') setIsLoading(false);
+      return;
+    }
+
+    if (attempt >= CLIPBOARD_RETRY_DELAYS_MS.length) break;
+
+    console.log(`Clipboard read failed (attempt ${attempt + 1}), retrying...`);
+    showStatus(STATUS_WAITING, 'pending');
+    await waitForRetry(CLIPBOARD_RETRY_DELAYS_MS[attempt]);
+    if (run !== clipboardSyncRun) return;
+  }
+
+  setIsLoading(false);
+  showStatus(STATUS_BLOCKED, 'error');
 };
 
 // Load history from storage
