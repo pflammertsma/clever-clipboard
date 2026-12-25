@@ -106,7 +106,20 @@ const renderHistory = (history) => {
         </div>
       `;
     } else if (isFile) {
-      const details = [formatFileSize(item.size || 0), item.mime].filter(Boolean).join(' · ');
+      const files = getClipFiles(item);
+      const isGroup = files.length > 1;
+      const title = isGroup ? `${files.length} files` : content;
+      const details = [formatFileSize(item.size || 0), isGroup ? content : item.mime].filter(Boolean).join(' · ');
+      // Clicking the card inserts the whole group; the list offers single files
+      const groupList = isGroup ? `
+        <details class="file-group">
+          <summary>Show files</summary>
+          ${files.map((file, fileIndex) => `
+            <button class="group-file" data-file-index="${fileIndex}" title="Insert only this file">
+              <span class="group-file-name">${escapeHtml(file.name)}</span>
+              <span class="group-file-size">${formatFileSize(file.size || 0)}</span>
+            </button>`).join('')}
+        </details>` : '';
       displayContent = `
         <div class="file-clip">
           <svg class="file-icon" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -114,10 +127,11 @@ const renderHistory = (history) => {
             <polyline points="14 2 14 8 20 8"></polyline>
           </svg>
           <div class="file-meta">
-            <p class="file-name">${escapeHtml(content)}</p>
+            <p class="file-name">${escapeHtml(title)}</p>
             <span class="file-details">${escapeHtml(details)}</span>
           </div>
         </div>
+        ${groupList}
       `;
     } else {
       displayContent = `<p class="snippet">${escapeHtml(content)}</p>`;
@@ -196,9 +210,11 @@ const addClipAsync = (type, content, hash, options) => new Promise((resolve) => 
   addClipToStorage(type, content, hash, null, options, resolve);
 });
 
-// Save pasted files to the file store and add them to the history
+// Save pasted files to the file store and add them to the history. The clipboard
+// only ever holds the result of one copy, so all files in a paste were copied
+// together and are kept as a single history entry.
 const captureFiles = async (files, bypassDeletions) => {
-  let saved = 0;
+  const stored = [];
   let problem = '';
 
   for (const file of files) {
@@ -213,11 +229,7 @@ const captureFiles = async (files, bypassDeletions) => {
       const mime = file.type || '';
 
       await putFileRecord({ hash, name: file.name, mime, size: file.size, buffer });
-      const added = await addClipAsync('file', file.name, hash, {
-        bypassDeletions,
-        extra: { size: file.size, mime }
-      });
-      if (added) saved++;
+      stored.push({ hash, name: file.name, mime, size: file.size });
     } catch (err) {
       // Folders and files that vanished since they were copied end up here
       console.error('Failed to read copied file:', file.name, err);
@@ -225,12 +237,24 @@ const captureFiles = async (files, bypassDeletions) => {
     }
   }
 
-  if (saved > 0) loadHistory();
+  let added = false;
+  if (stored.length === 1) {
+    const [{ hash, name, mime, size }] = stored;
+    added = await addClipAsync('file', name, hash, { bypassDeletions, extra: { size, mime } });
+  } else if (stored.length > 1) {
+    const hash = await getFileGroupHash(stored.map(file => file.hash));
+    const names = stored.map(file => file.name).join(', ');
+    const size = stored.reduce((total, file) => total + file.size, 0);
+    added = await addClipAsync('file', names, hash, { bypassDeletions, extra: { size, files: stored } });
+  }
+
+  if (added) loadHistory();
 
   if (problem) {
-    showStatus(problem, 'error');
-  } else if (saved > 0) {
-    showStatus(saved === 1 ? 'File saved' : `${saved} files saved`, 'success');
+    const partial = stored.length > 0 && files.length > 1;
+    showStatus(partial ? `${stored.length} of ${files.length} files read. ${problem}` : problem, 'error');
+  } else if (added) {
+    showStatus(stored.length === 1 ? 'File saved' : `${stored.length} files saved`, 'success');
   }
 };
 
@@ -484,19 +508,39 @@ const probeAttachTarget = () => {
   return 0;
 };
 
-// Injected into the chosen frame. Tries, in order: a synthetic paste, a
-// synthetic drag-and-drop, and filling the page's own file input. Returns the
-// name of the method the page accepted, or null if none applied.
-const attachFileInPage = (base64, name, mime) => {
+// Injected into the chosen frame once per file, before attachFilesInPage. Files
+// are sent one at a time because a whole group could exceed the size limit of a
+// single message. They wait in the extension's isolated world, which the page
+// itself cannot see.
+const stageFileInPage = (transferId, base64, name, mime) => {
   // Decoded by hand because a page's CSP can block fetch() of data: URLs
   const binary = atob(base64);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
 
   const file = new File([bytes], name, { type: mime || 'application/octet-stream', lastModified: Date.now() });
+  const staged = globalThis.cleverClipboardTransfer;
+  if (staged && staged.id === transferId) {
+    staged.files.push(file);
+  } else {
+    globalThis.cleverClipboardTransfer = { id: transferId, files: [file] };
+  }
+};
+
+// Injected into the chosen frame once all files are staged. Tries, in order: a
+// synthetic paste, a synthetic drag-and-drop, and filling the page's own file
+// input. Returns the name of the method the page accepted, 'single-only' if the
+// page only has an input for one file, or null if none applied.
+const attachFilesInPage = (transferId, expectedCount) => {
+  const staged = globalThis.cleverClipboardTransfer;
+  delete globalThis.cleverClipboardTransfer;
+  // Files go missing if the frame navigated while they were being sent
+  if (!staged || staged.id !== transferId || staged.files.length !== expectedCount) return null;
+
+  const files = staged.files;
   const makeTransfer = () => {
     const dataTransfer = new DataTransfer();
-    dataTransfer.items.add(file);
+    files.forEach(file => dataTransfer.items.add(file));
     return dataTransfer;
   };
 
@@ -552,17 +596,19 @@ const attachFileInPage = (base64, name, mime) => {
   }
 
   // 3. The page's own file input.
-  const accepts = (input) => {
+  const accepts = (input, { name, type }) => {
     const accept = (input.accept || '').trim().toLowerCase();
     if (!accept) return true;
     return accept.split(',').map(token => token.trim()).some((token) => {
       if (token.startsWith('.')) return name.toLowerCase().endsWith(token);
-      if (token.endsWith('/*')) return (mime || '').toLowerCase().startsWith(token.slice(0, -1));
-      return (mime || '').toLowerCase() === token;
+      if (token.endsWith('/*')) return type.toLowerCase().startsWith(token.slice(0, -1));
+      return type.toLowerCase() === token;
     });
   };
 
-  const usable = (input) => !input.disabled && accepts(input);
+  const suitable = (input) => !input.disabled && !input.webkitdirectory &&
+    files.every(file => accepts(input, file));
+  const usable = (input) => suitable(input) && (files.length === 1 || input.multiple);
   let fileInput = null;
 
   // Prefer the input closest to the editor, such as the one in the same composer
@@ -580,7 +626,8 @@ const attachFileInPage = (base64, name, mime) => {
     return 'input';
   }
 
-  return null;
+  const hasSingleInput = Array.from(document.querySelectorAll('input[type="file"]')).some(suitable);
+  return hasSingleInput ? 'single-only' : null;
 };
 
 const bufferToBase64 = (buffer) => new Promise((resolve, reject) => {
@@ -590,16 +637,17 @@ const bufferToBase64 = (buffer) => new Promise((resolve, reject) => {
   reader.readAsDataURL(new Blob([buffer]));
 });
 
-// Insert a stored file into the active tab as an attachment
-const insertFileIntoTab = async (tab, hash) => {
+// Insert stored files into the active tab as attachments, all in one go.
+// files: entries as returned by getClipFiles()
+const insertFilesIntoTab = async (tab, files) => {
   try {
-    const record = hash ? await getFileRecord(hash) : null;
-    if (!record) {
-      showStatus('File no longer available', 'error');
+    const records = await Promise.all(files.map(file => getFileRecord(file.hash)));
+    if (records.length === 0 || records.some(record => !record)) {
+      showStatus(files.length > 1 ? 'Some files are no longer available' : 'File no longer available', 'error');
       return;
     }
 
-    // Find the frame first, so the file is sent to one frame only
+    // Find the frame first, so the files are sent to one frame only
     const probes = await chrome.scripting.executeScript({
       target: { tabId: tab.id, allFrames: true },
       func: probeAttachTarget
@@ -613,22 +661,34 @@ const insertFileIntoTab = async (tab, hash) => {
       return;
     }
 
-    const base64 = await bufferToBase64(record.buffer);
+    const target = { tabId: tab.id, frameIds: [best.frameId] };
+    const transferId = crypto.randomUUID();
+    for (let i = 0; i < files.length; i++) {
+      // The name comes from the history entry: files with identical contents
+      // share one record, whichever name they were copied under
+      await chrome.scripting.executeScript({
+        target,
+        func: stageFileInPage,
+        args: [transferId, await bufferToBase64(records[i].buffer), files[i].name, files[i].mime || '']
+      });
+    }
     const results = await chrome.scripting.executeScript({
-      target: { tabId: tab.id, frameIds: [best.frameId] },
-      func: attachFileInPage,
-      args: [base64, record.name, record.mime]
+      target,
+      func: attachFilesInPage,
+      args: [transferId, files.length]
     });
     const method = results && results[0] && results[0].result;
 
-    if (method) {
-      console.log(`File handed to page via ${method}`);
+    if (method === 'single-only') {
+      showStatus('Page takes one file at a time', 'error');
+    } else if (method) {
+      console.log(`${files.length} file(s) handed to page via ${method}`);
       window.close();
     } else {
-      showStatus('Page did not accept the file', 'error');
+      showStatus(files.length > 1 ? 'Page did not accept the files' : 'Page did not accept the file', 'error');
     }
   } catch (err) {
-    console.error('Failed to insert file:', err);
+    console.error('Failed to insert files:', err);
     const blockedByPolicy = err && err.message && err.message.includes('policy');
     showStatus(blockedByPolicy ? 'Blocked by Site Policy' : 'Unsupported Page', 'error');
   }
@@ -743,7 +803,8 @@ document.addEventListener('DOMContentLoaded', () => {
       if (snippetEl) {
         text = snippetEl.textContent.toLowerCase();
       } else if (fileNameEl) {
-        text = `${fileNameEl.textContent.toLowerCase()} file attachment`; // Let users search for files by typing 'file'
+        const groupNames = Array.from(item.querySelectorAll('.group-file-name'), el => el.textContent).join(' ');
+        text = `${fileNameEl.textContent} ${groupNames} file attachment`.toLowerCase(); // Let users search for files by typing 'file'
       } else if (isImage) {
         text = 'image screenshot png jpg'; // Let users search for images by typing 'image'
       }
@@ -798,18 +859,25 @@ document.addEventListener('DOMContentLoaded', () => {
           if (!deletedHashes.includes(hash)) {
             deletedHashes.push(hash);
           }
-          if (isDeletedFile) {
-            deleteFileRecord(hash).catch(err => console.error('Failed to delete stored file:', err));
-          }
         }
 
         history.splice(index, 1);
+
+        // Another entry may hold the same file, on its own or in a group
+        const liveHashes = new Set(history.flatMap(getClipFiles).map(file => file.hash));
+        getClipFiles(deletedItem).filter(file => !liveHashes.has(file.hash)).forEach((file) => {
+          deleteFileRecord(file.hash).catch(err => console.error('Failed to delete stored file:', err));
+        });
+
         chrome.storage.local.set({ history, deletedHashes }, () => {
           renderHistory(history);
         });
       });
       return; // Stop any further actions
     }
+
+    // Expanding or collapsing a group must not insert it
+    if (e.target.closest('.file-group summary')) return;
 
     const snippetEl = item.querySelector('.snippet');
     const imgEl = item.querySelector('.thumbnail-img');
@@ -872,7 +940,12 @@ document.addEventListener('DOMContentLoaded', () => {
         let contentToInject = content;
 
         if (isFile) {
-          insertFileIntoTab(activeTab, itemHash);
+          const singleFile = e.target.closest('.group-file');
+          chrome.storage.local.get(['history'], (result) => {
+            const clip = (result.history || []).find(entry => entry.type === 'file' && entry.hash === itemHash);
+            const files = getClipFiles(clip);
+            insertFilesIntoTab(activeTab, singleFile ? [files[Number(singleFile.dataset.fileIndex)]].filter(Boolean) : files);
+          });
           return;
         }
 
