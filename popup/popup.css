@@ -367,7 +367,8 @@ header {
   justify-content: center;
 }
 
-.action-btn:hover {
+.action-btn:hover,
+.action-btn[aria-expanded="true"] {
   color: var(--text-main);
   background: rgba(255, 255, 255, 0.1);
 }

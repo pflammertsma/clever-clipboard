@@ -962,7 +962,26 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
+  const searchBtn = document.getElementById('searchBtn');
+  const searchRow = document.getElementById('searchRow');
   const clearSearchBtn = document.getElementById('clearSearchBtn');
+
+  // Show or hide the search field. Hiding it also clears the search, so the list
+  // is never left filtered by a field that can't be seen.
+  const setSearchOpen = (isOpen) => {
+    searchRow.hidden = !isOpen;
+    searchBtn.setAttribute('aria-expanded', String(isOpen));
+
+    if (isOpen) {
+      searchInput.focus();
+    } else {
+      searchInput.value = '';
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+      searchBtn.focus();
+    }
+  };
+
+  searchBtn.addEventListener('click', () => setSearchOpen(searchRow.hidden));
 
   const updateClearButton = () => {
     if (clearSearchBtn) {
@@ -987,9 +1006,7 @@ document.addEventListener('DOMContentLoaded', () => {
   searchInput.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       e.preventDefault(); // Prevent popup from closing
-      searchInput.value = '';
-      searchInput.dispatchEvent(new Event('input', { bubbles: true }));
-      searchInput.blur();
+      setSearchOpen(false);
     }
   });
 
