@@ -44,14 +44,19 @@ const deleteFileRecord = (hash) =>
 const clearFileRecords = () =>
   withFileStore('readwrite', (store) => store.clear());
 
+// Lists the files behind a history entry. Files that were copied together share
+// one entry with a `files` list; a file copied on its own is described by the
+// entry itself.
+const getClipFiles = (item) => {
+  if (!item || typeof item !== 'object' || item.type !== 'file') return [];
+  if (Array.isArray(item.files)) return item.files;
+  return item.hash ? [{ hash: item.hash, name: item.content, mime: item.mime, size: item.size }] : [];
+};
+
 // Deletes stored files that are no longer referenced by the clip history
 // (expired, pushed past the history limit, or deleted).
 const sweepFileRecords = async (history) => {
-  const liveHashes = new Set(
-    (history || [])
-      .filter(item => typeof item === 'object' && item.type === 'file' && item.hash)
-      .map(item => item.hash)
-  );
+  const liveHashes = new Set((history || []).flatMap(getClipFiles).map(file => file.hash));
   const now = Date.now();
   const db = await openFileDb();
   try {
@@ -84,6 +89,12 @@ const getFileHash = async (buffer) => {
     .map(byte => byte.toString(16).padStart(2, '0'))
     .join('');
   return `f${hex}`;
+};
+
+// Identifies a set of files copied together, regardless of their order.
+const getFileGroupHash = async (hashes) => {
+  const bytes = new TextEncoder().encode([...hashes].sort().join(','));
+  return `g${await getFileHash(bytes)}`;
 };
 
 const formatFileSize = (bytes) => {
