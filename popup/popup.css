@@ -157,6 +157,7 @@ header {
   flex-direction: column;
   gap: 12px;
   padding: 0 20px 20px;
+  interpolate-size: allow-keywords; /* Lets cards animate to their natural height */
 }
 
 .app-container::-webkit-scrollbar {
@@ -178,7 +179,6 @@ header {
   border: 1px solid var(--glass-border);
   transition: transform 0.2s ease, box-shadow 0.2s ease;
   cursor: pointer;
-  animation: slideIn 0.35s cubic-bezier(0.1, 0.9, 0.2, 1) forwards;
 }
 
 .history-item:hover {
@@ -195,7 +195,6 @@ header {
   border-radius: 14px;
   background: var(--glass-bg);
   border: 1px solid var(--glass-border);
-  animation: slideIn 0.35s cubic-bezier(0.1, 0.9, 0.2, 1) forwards;
 }
 
 .placeholder-item .item-content {
@@ -455,17 +454,5 @@ input:checked+.slider:before {
 
   100% {
     background-position: 0% 50%;
-  }
-}
-
-@keyframes slideIn {
-  from {
-    opacity: 0;
-    transform: translateY(16px) scale(0.98);
-  }
-
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
   }
 }
