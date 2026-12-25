@@ -27,13 +27,53 @@ const setIsLoading = (isLoading) => {
   }
 };
 
+// True while clipboard reads are being retried. Kept outside the DOM so the
+// placeholder card survives the list being re-rendered.
+let isWaitingForClipboard = false;
+
+// Loading card shown at the top of the list, where the new clip will land.
+// It is deliberately not a .history-item, so search and clicks ignore it.
+const createPlaceholderCard = () => {
+  const card = document.createElement('div');
+  card.className = 'placeholder-item glass';
+  card.setAttribute('role', 'status');
+  card.innerHTML = `
+    <div class="item-content">
+      <span class="skeleton skeleton-line"></span>
+      <span class="skeleton skeleton-line short"></span>
+      <span class="time">Waiting for clipboard…</span>
+    </div>
+    <div class="placeholder-actions">
+      <span class="skeleton skeleton-icon"></span>
+      <span class="skeleton skeleton-icon"></span>
+    </div>
+  `;
+  return card;
+};
+
+// Show or remove the placeholder card without re-rendering the other items
+const setWaitingForClipboard = (isWaiting) => {
+  if (isWaiting === isWaitingForClipboard) return;
+  isWaitingForClipboard = isWaiting;
+
+  const historyList = document.getElementById('historyList');
+  if (!historyList) return;
+
+  if (isWaiting) {
+    historyList.querySelector('.empty-state')?.remove();
+    historyList.prepend(createPlaceholderCard());
+  } else {
+    historyList.querySelector('.placeholder-item')?.remove();
+    if (!historyList.querySelector('.history-item')) renderHistory([]); // Bring back the empty state
+  }
+};
 
 // Render history list from array
 const renderHistory = (history) => {
   const historyList = document.getElementById('historyList');
   if (!historyList) return;
 
-  if (history.length === 0) {
+  if (history.length === 0 && !isWaitingForClipboard) {
     historyList.innerHTML = `
       <div class="empty-state glass" style="padding: 20px; text-align: center; color: #94a3b8; border-radius: 12px;">
         <p style="margin-bottom: 8px;">No items in history.</p>
@@ -43,6 +83,7 @@ const renderHistory = (history) => {
   }
 
   historyList.innerHTML = ''; // Clear
+  if (isWaitingForClipboard) historyList.appendChild(createPlaceholderCard());
   history.forEach((item, index) => {
     const isImage = typeof item === 'object' && item.type === 'image';
     const isFile = typeof item === 'object' && item.type === 'file';
@@ -130,7 +171,10 @@ const processClipboardContent = (content, type = 'text', passedHash = null, bypa
   addClipToStorage(type, content, contentHash, highRes, { bypassDeletions }, (success) => {
     if (success) {
       console.log('Clipboard auto-saved to extension storage');
+      isWaitingForClipboard = false; // The render below swaps the placeholder for the new clip
       loadHistory(); // Reload history and render it
+    } else {
+      setWaitingForClipboard(false);
     }
     const syncBtn = document.getElementById('manualSyncBtn');
     if (syncBtn) syncBtn.classList.remove('loading');
@@ -242,7 +286,6 @@ const probeClipboardForFiles = (bypassDeletions = false) => {
 // the retries simply run out and the error is shown.
 
 const CLIPBOARD_RETRY_DELAYS_MS = [1000, 2000, 3000, 4000, 5000];
-const STATUS_WAITING = 'Waiting for clipboard…';
 const STATUS_BLOCKED = 'Clipboard Read Blocked';
 let clipboardSyncRun = 0; // Identifies the newest sync, so older ones stop quietly
 
@@ -335,7 +378,13 @@ const checkClipboardAndSync = async (bypassDeletions = false) => {
   const run = ++clipboardSyncRun;
   setIsLoading(true);
 
-  const statusBadge = document.getElementById('statusBadge');
+  // Clear a blocked message left by an earlier sync
+  const clearBlockedStatus = () => {
+    const statusBadge = document.getElementById('statusBadge');
+    if (statusBadge && statusBadge.textContent === STATUS_BLOCKED) {
+      statusBadge.style.display = 'none';
+    }
+  };
 
   if (!navigator.clipboard || !navigator.clipboard.read) {
     setIsLoading(false);
@@ -349,23 +398,25 @@ const checkClipboardAndSync = async (bypassDeletions = false) => {
     if (run !== clipboardSyncRun) return; // A newer sync took over
 
     if (outcome !== 'failed') {
-      // Clear a waiting or blocked message left by an earlier attempt
-      if (statusBadge && [STATUS_WAITING, STATUS_BLOCKED].includes(statusBadge.textContent)) {
-        statusBadge.style.display = 'none';
-      }
-      if (outcome === 'empty') setIsLoading(false);
+      clearBlockedStatus();
+      if (outcome === 'empty') {
+        setIsLoading(false);
+        setWaitingForClipboard(false);
+      } // Otherwise processClipboardContent ends both once the clip is stored
       return;
     }
 
     if (attempt >= CLIPBOARD_RETRY_DELAYS_MS.length) break;
 
     console.log(`Clipboard read failed (attempt ${attempt + 1}), retrying...`);
-    showStatus(STATUS_WAITING, 'pending');
+    clearBlockedStatus();
+    setWaitingForClipboard(true);
     await waitForRetry(CLIPBOARD_RETRY_DELAYS_MS[attempt]);
     if (run !== clipboardSyncRun) return;
   }
 
   setIsLoading(false);
+  setWaitingForClipboard(false);
   showStatus(STATUS_BLOCKED, 'error');
 };
 

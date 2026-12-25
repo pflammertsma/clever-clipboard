@@ -186,6 +186,64 @@ header {
   background: rgba(45, 55, 72, 0.8);
 }
 
+/* Loading card shown while waiting for the clipboard */
+.placeholder-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 14px;
+  border-radius: 14px;
+  background: var(--glass-bg);
+  border: 1px solid var(--glass-border);
+  animation: slideIn 0.35s cubic-bezier(0.1, 0.9, 0.2, 1) forwards;
+}
+
+.placeholder-item .item-content {
+  gap: 8px;
+}
+
+.placeholder-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  padding: 6px 6px 6px 18px;
+  border-left: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+.skeleton {
+  display: block;
+  border-radius: 6px;
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0.06) 25%, rgba(255, 255, 255, 0.16) 50%, rgba(255, 255, 255, 0.06) 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.6s linear infinite;
+}
+
+.skeleton-line {
+  width: 85%;
+  height: 12px;
+}
+
+.skeleton-line.short {
+  width: 55%;
+}
+
+.skeleton-icon {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+}
+
+@keyframes shimmer {
+  from { background-position: 200% 0; }
+  to { background-position: 0% 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton {
+    animation: none;
+  }
+}
+
 .item-content {
   flex: 1;
   display: flex;
