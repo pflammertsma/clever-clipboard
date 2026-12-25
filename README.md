@@ -7,7 +7,7 @@ A smart and practical clipboard manager for Google Chrome. It provides a sleek, 
 - 📋 **Clipboard History Management**: Syncs text and image clips into local Chrome storage with limits of 50 items.
 - 📎 **File Attachments**: Copy a file in Finder or Explorer, then press Cmd/Ctrl+V in the popup (or just open it) to save it. Clicking the file inserts it into the active page as an attachment. Files copied together are kept as one item: clicking it inserts them all at once, and "Show files" lets you insert just one of them. Files are limited to 25 MB each and are stored locally in IndexedDB.
 - 🚀 **Standard Site Injection**: Clicking an item contextually injects it into text fields, contenteditable divs, or textareas using active element fallbacks.
-- 🔍 **Search Engine**: Filter through your history clips by text or tags like 'image' instantly.
+- 🔍 **Search Engine**: Click the search button in the popup header to filter through your history clips by text or tags like 'image' instantly.
 - ⏱️ **Privacy & Expiry Duration Triggers**: Uses chrome alarms to auto-purge stale clips autonomously after a given timeframe (5m, 15m, 30m, 60m).
 - 🔁 **Copy Back**: The copy button puts a text or image clip back on the system clipboard, for sites where inserting isn't possible (for example where an organization's browser policy blocks extensions).
 - 🛡️ **Safe Policy Edge Case Handling**: Gracefully handle system pages (`chrome://`, `edge://`) without throwing unhandled script runtime errors.
