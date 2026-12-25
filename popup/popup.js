@@ -51,129 +51,259 @@ const createPlaceholderCard = () => {
   return card;
 };
 
-// Show or remove the placeholder card without re-rendering the other items
+// Show or remove the placeholder card, leaving the other items as they are
 const setWaitingForClipboard = (isWaiting) => {
   if (isWaiting === isWaitingForClipboard) return;
   isWaitingForClipboard = isWaiting;
-
-  const historyList = document.getElementById('historyList');
-  if (!historyList) return;
-
-  if (isWaiting) {
-    historyList.querySelector('.empty-state')?.remove();
-    historyList.prepend(createPlaceholderCard());
-  } else {
-    historyList.querySelector('.placeholder-item')?.remove();
-    if (!historyList.querySelector('.history-item')) renderHistory([]); // Bring back the empty state
-  }
+  renderHistory(renderedHistory);
 };
 
-// Render history list from array
+const createEmptyState = () => {
+  const card = document.createElement('div');
+  card.className = 'empty-state glass';
+  card.style.cssText = 'padding: 20px; text-align: center; color: #94a3b8; border-radius: 12px;';
+  card.innerHTML = `
+    <p style="margin-bottom: 8px;">No items in history.</p>
+    <span style="font-size: 12px;">Copied text or images will appear here. To add a copied file, press Cmd/Ctrl+V in this popup. Clips are only stored locally and expire based on your settings.</span>`;
+  return card;
+};
+
+// --- List animations --------------------------------------------------------
+
+const LIST_ANIMATION = { duration: 140, easing: 'cubic-bezier(0.2, 0, 0, 1)' };
+const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+// A card that takes up no space. The negative margin cancels the list's gap.
+const getCollapsedFrame = (historyList) => ({
+  height: '0px',
+  marginBottom: `-${getComputedStyle(historyList).rowGap}`,
+  paddingTop: '0px',
+  paddingBottom: '0px',
+  borderTopWidth: '0px',
+  borderBottomWidth: '0px',
+  opacity: 0,
+  overflow: 'hidden'
+});
+
+// Animate from the given frame to the card's natural size, which may still be
+// changing while a thumbnail loads (see interpolate-size in popup.css)
+const animateCardIn = (card, fromFrame) => {
+  if (prefersReducedMotion.matches) return;
+  card.animate([fromFrame, { overflow: 'hidden' }], LIST_ANIMATION);
+};
+
+// Collapse a card, then remove it. It is inert meanwhile, so it can't be clicked.
+const animateCardOut = (card, historyList) => {
+  if (prefersReducedMotion.matches || card.offsetHeight === 0) {
+    card.remove();
+    return;
+  }
+
+  // Start from the current look, as the card may still be animating in
+  const { height, marginBottom, paddingTop, paddingBottom, borderTopWidth, borderBottomWidth, opacity } = getComputedStyle(card);
+  const fromFrame = { height, marginBottom, paddingTop, paddingBottom, borderTopWidth, borderBottomWidth, opacity, overflow: 'hidden' };
+  card.getAnimations().forEach(animation => animation.cancel());
+  card.inert = true;
+  card.animate([fromFrame, getCollapsedFrame(historyList)], { ...LIST_ANIMATION, fill: 'forwards' })
+    .onfinish = () => card.remove();
+};
+
+// --- History list -----------------------------------------------------------
+
+let renderedHistory = [];
+let renderedCards = null; // Card elements by key, or null before the first render
+
+// Render history list from array. Cards that are already shown are kept, so only
+// the ones that were added or removed are animated.
 const renderHistory = (history) => {
   const historyList = document.getElementById('historyList');
   if (!historyList) return;
 
-  if (history.length === 0 && !isWaitingForClipboard) {
-    historyList.innerHTML = `
-      <div class="empty-state glass" style="padding: 20px; text-align: center; color: #94a3b8; border-radius: 12px;">
-        <p style="margin-bottom: 8px;">No items in history.</p>
-        <span style="font-size: 12px;">Copied text or images will appear here. To add a copied file, press Cmd/Ctrl+V in this popup. Clips are only stored locally and expire based on your settings.</span>
-      </div>`;
-    return;
+  const isFirstRender = renderedCards === null;
+  if (isFirstRender) historyList.replaceChildren(); // Drop the sample items
+  const previousCards = renderedCards || new Map();
+  const cards = new Map();
+  const addedKeys = [];
+
+  const addCard = (key, createCard) => {
+    let uniqueKey = key;
+    for (let n = 2; cards.has(uniqueKey); n++) uniqueKey = `${key}#${n}`;
+    const existing = previousCards.get(uniqueKey);
+    if (!existing) addedKeys.push(uniqueKey);
+    const card = existing || createCard();
+    cards.set(uniqueKey, card);
+    return card;
+  };
+
+  if (isWaitingForClipboard) {
+    addCard('placeholder', createPlaceholderCard);
+  } else if (history.length === 0) {
+    addCard('empty', createEmptyState);
+  }
+  history.forEach((item, index) => {
+    const key = typeof item === 'object' ? `clip:${item.hash || item.content}:${item.timestamp}` : `text:${item}`;
+    addCard(key, () => createHistoryCard(item)).setAttribute('data-id', index);
+  });
+
+  // Put the cards in order. Cards that are on their way out stay where they are.
+  const removedCards = new Set();
+  previousCards.forEach((card, key) => {
+    if (!cards.has(key)) removedCards.add(card);
+  });
+  let next = historyList.firstElementChild;
+  cards.forEach((card) => {
+    while (next && (next.inert || removedCards.has(next))) next = next.nextElementSibling;
+    if (next === card) {
+      next = next.nextElementSibling;
+    } else {
+      historyList.insertBefore(card, next);
+    }
+  });
+
+  renderedHistory = history;
+  renderedCards = cards;
+  applySearchFilter();
+
+  // A clip that arrives as the wait ends takes over the placeholder's spot
+  const firstKey = cards.keys().next().value;
+  const placeholder = previousCards.get('placeholder');
+  const takesOverPlaceholder = removedCards.has(placeholder) && firstKey !== 'empty' && addedKeys.includes(firstKey);
+  const placeholderHeight = takesOverPlaceholder ? placeholder.offsetHeight : 0;
+  if (takesOverPlaceholder) {
+    removedCards.delete(placeholder);
+    placeholder.remove();
   }
 
-  historyList.innerHTML = ''; // Clear
-  if (isWaitingForClipboard) historyList.appendChild(createPlaceholderCard());
-  history.forEach((item, index) => {
-    const isImage = typeof item === 'object' && item.type === 'image';
-    const isFile = typeof item === 'object' && item.type === 'file';
-    const content = typeof item === 'object' ? item.content : item;
-    let displayContent = '';
+  removedCards.forEach(card => animateCardOut(card, historyList));
 
-    const timeString = (typeof item === 'object' && item.timestamp) ? new Date(item.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Recent';
+  addedKeys.forEach((key) => {
+    let fromFrame = getCollapsedFrame(historyList);
+    if (isFirstRender) {
+      fromFrame = { opacity: 0, transform: 'translateY(16px) scale(0.98)' };
+    } else if (takesOverPlaceholder && key === firstKey) {
+      fromFrame = { height: `${placeholderHeight}px`, opacity: 0, overflow: 'hidden' };
+    }
+    animateCardIn(cards.get(key), fromFrame);
+  });
+};
 
-    if (isImage) {
-      displayContent = `
-        <div class="image-container" style="position: relative; width: 100%; border-radius: 12px; overflow: hidden; background: rgba(0,0,0,0.2);">
-          <img src="${content}" class="thumbnail-img" style="width: 100%; height: auto; max-height: 180px; display: block; object-fit: contain;">
-          <span class="time-overlay" style="position: absolute; bottom: 8px; left: 8px; background: rgba(15, 23, 42, 0.85); color: #f8fafc; padding: 4px 8px; border-radius: 6px; font-size: 11px; display: flex; align-items: center; gap: 4px; border: 1px solid rgba(255, 255, 255, 0.1);">
-            <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="12" cy="12" r="10"></circle>
-              <polyline points="12 6 12 12 16 14"></polyline>
-            </svg>
-            ${timeString}
-          </span>
-        </div>
-      `;
-    } else if (isFile) {
-      const files = getClipFiles(item);
-      const isGroup = files.length > 1;
-      const title = isGroup ? `${files.length} files` : content;
-      const details = [formatFileSize(item.size || 0), isGroup ? content : item.mime].filter(Boolean).join(' · ');
-      // Clicking the card inserts the whole group; the list offers single files
-      const groupList = isGroup ? `
-        <details class="file-group">
-          <summary>Show files</summary>
-          ${files.map((file, fileIndex) => `
-            <button class="group-file" data-file-index="${fileIndex}" title="Insert only this file">
-              <span class="group-file-name">${escapeHtml(file.name)}</span>
-              <span class="group-file-size">${formatFileSize(file.size || 0)}</span>
-            </button>`).join('')}
-        </details>` : '';
-      displayContent = `
-        <div class="file-clip">
-          <svg class="file-icon" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-            <polyline points="14 2 14 8 20 8"></polyline>
-          </svg>
-          <div class="file-meta">
-            <p class="file-name">${escapeHtml(title)}</p>
-            <span class="file-details">${escapeHtml(details)}</span>
-          </div>
-        </div>
-        ${groupList}
-      `;
+// Hide the clips that don't match the search field
+const applySearchFilter = () => {
+  const term = document.getElementById('searchInput').value.toLowerCase();
+  const items = document.querySelectorAll('#historyList .history-item');
+
+  items.forEach(item => {
+    const snippetEl = item.querySelector('.snippet');
+    const fileNameEl = item.querySelector('.file-name');
+    const isImage = !!item.querySelector('.thumbnail-img');
+    let text = '';
+
+    if (snippetEl) {
+      text = snippetEl.textContent.toLowerCase();
+    } else if (fileNameEl) {
+      const groupNames = Array.from(item.querySelectorAll('.group-file-name'), el => el.textContent).join(' ');
+      text = `${fileNameEl.textContent} ${groupNames} file attachment`.toLowerCase(); // Let users search for files by typing 'file'
+    } else if (isImage) {
+      text = 'image screenshot png jpg'; // Let users search for images by typing 'image'
+    }
+
+    if (text.includes(term)) {
+      item.style.display = 'flex';
     } else {
-      displayContent = `<p class="snippet">${escapeHtml(content)}</p>`;
+      item.style.display = 'none';
     }
+  });
+};
 
-    const itemDiv = document.createElement('div');
-    itemDiv.className = 'history-item glass';
-    itemDiv.setAttribute('data-id', index);
-    itemDiv.setAttribute('data-type', isImage ? 'image' : (isFile ? 'file' : 'text'));
-    if (typeof item === 'object' && item.hash) {
-      itemDiv.setAttribute('data-hash', item.hash);
-    }
-    itemDiv.innerHTML = `
-      <div class="item-content" style="flex: 1; overflow: hidden;">
-        ${displayContent}
-        ${!isImage ? `<span class="time" style="display: flex; align-items: center; gap: 4px;">
+// Create the card for a single history entry
+const createHistoryCard = (item) => {
+  const isImage = typeof item === 'object' && item.type === 'image';
+  const isFile = typeof item === 'object' && item.type === 'file';
+  const content = typeof item === 'object' ? item.content : item;
+  let displayContent = '';
+
+  const timeString = (typeof item === 'object' && item.timestamp) ? new Date(item.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Recent';
+
+  if (isImage) {
+    displayContent = `
+      <div class="image-container" style="position: relative; width: 100%; border-radius: 12px; overflow: hidden; background: rgba(0,0,0,0.2);">
+        <img src="${content}" class="thumbnail-img" style="width: 100%; height: auto; max-height: 180px; display: block; object-fit: contain;">
+        <span class="time-overlay" style="position: absolute; bottom: 8px; left: 8px; background: rgba(15, 23, 42, 0.85); color: #f8fafc; padding: 4px 8px; border-radius: 6px; font-size: 11px; display: flex; align-items: center; gap: 4px; border: 1px solid rgba(255, 255, 255, 0.1);">
           <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="10"></circle>
             <polyline points="12 6 12 12 16 14"></polyline>
           </svg>
           ${timeString}
-        </span>` : ''}
-      </div>
-      <div class="item-actions" style="display: flex; flex-direction: column; gap: 8px; padding-left: 12px; border-left: 1px solid rgba(255, 255, 255, 0.05);">
-        <button class="action-btn copy" title="Copy">
-          <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none"
-              stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
-              <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
-          </svg>
-        </button>
-        <button class="action-btn delete" title="Delete">
-          <svg style="color: #ef4444;" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M3 6h18"></path>
-            <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-          </svg>
-        </button>
+        </span>
       </div>
     `;
+  } else if (isFile) {
+    const files = getClipFiles(item);
+    const isGroup = files.length > 1;
+    const title = isGroup ? `${files.length} files` : content;
+    const details = [formatFileSize(item.size || 0), isGroup ? content : item.mime].filter(Boolean).join(' · ');
+    // Clicking the card inserts the whole group; the list offers single files
+    const groupList = isGroup ? `
+      <details class="file-group">
+        <summary>Show files</summary>
+        ${files.map((file, fileIndex) => `
+          <button class="group-file" data-file-index="${fileIndex}" title="Insert only this file">
+            <span class="group-file-name">${escapeHtml(file.name)}</span>
+            <span class="group-file-size">${formatFileSize(file.size || 0)}</span>
+          </button>`).join('')}
+      </details>` : '';
+    displayContent = `
+      <div class="file-clip">
+        <svg class="file-icon" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+          <polyline points="14 2 14 8 20 8"></polyline>
+        </svg>
+        <div class="file-meta">
+          <p class="file-name">${escapeHtml(title)}</p>
+          <span class="file-details">${escapeHtml(details)}</span>
+        </div>
+      </div>
+      ${groupList}
+    `;
+  } else {
+    displayContent = `<p class="snippet">${escapeHtml(content)}</p>`;
+  }
 
-    historyList.appendChild(itemDiv);
-  });
+  const itemDiv = document.createElement('div');
+  itemDiv.className = 'history-item glass';
+  itemDiv.setAttribute('data-type', isImage ? 'image' : (isFile ? 'file' : 'text'));
+  if (typeof item === 'object' && item.hash) {
+    itemDiv.setAttribute('data-hash', item.hash);
+  }
+  itemDiv.innerHTML = `
+    <div class="item-content" style="flex: 1; overflow: hidden;">
+      ${displayContent}
+      ${!isImage ? `<span class="time" style="display: flex; align-items: center; gap: 4px;">
+        <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="10"></circle>
+          <polyline points="12 6 12 12 16 14"></polyline>
+        </svg>
+        ${timeString}
+      </span>` : ''}
+    </div>
+    <div class="item-actions" style="display: flex; flex-direction: column; gap: 8px; padding-left: 12px; border-left: 1px solid rgba(255, 255, 255, 0.05);">
+      <button class="action-btn copy" title="Copy">
+        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none"
+            stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+        </svg>
+      </button>
+      <button class="action-btn delete" title="Delete">
+        <svg style="color: #ef4444;" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M3 6h18"></path>
+          <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+        </svg>
+      </button>
+    </div>
+  `;
+
+  return itemDiv;
 };
 
 // Process read clipboard text and save to storage
@@ -860,32 +990,8 @@ document.addEventListener('DOMContentLoaded', () => {
   };
 
   // Search Filter Simulation
-  searchInput.addEventListener('input', (e) => {
-    const term = e.target.value.toLowerCase();
-    const items = historyList.querySelectorAll('.history-item');
-
-    items.forEach(item => {
-      const snippetEl = item.querySelector('.snippet');
-      const fileNameEl = item.querySelector('.file-name');
-      const isImage = !!item.querySelector('.thumbnail-img');
-      let text = '';
-
-      if (snippetEl) {
-        text = snippetEl.textContent.toLowerCase();
-      } else if (fileNameEl) {
-        const groupNames = Array.from(item.querySelectorAll('.group-file-name'), el => el.textContent).join(' ');
-        text = `${fileNameEl.textContent} ${groupNames} file attachment`.toLowerCase(); // Let users search for files by typing 'file'
-      } else if (isImage) {
-        text = 'image screenshot png jpg'; // Let users search for images by typing 'image'
-      }
-
-      if (text.includes(term)) {
-        item.style.display = 'flex';
-      } else {
-        item.style.display = 'none';
-      }
-    });
-
+  searchInput.addEventListener('input', () => {
+    applySearchFilter();
     updateClearButton();
   });
 

@@ -25,3 +25,6 @@ Check `manifest.json` for proper size paths before running terminal scripts!
 
 ### 4. Direct View Edits
 When making edits, do not bundle unrelated styles in `.css` if components share global parameters. Use standard semantic HTML tag rules elements.
+
+### 5. History List Updates
+`renderHistory()` keeps the cards that are already shown and animates only the ones that were added or removed. Always go through it instead of changing `#historyList` directly. A card that is animating out stays in the DOM briefly and is marked `inert`.
