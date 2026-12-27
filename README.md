@@ -17,6 +17,8 @@ A smart and practical clipboard manager for Google Chrome. It provides a sleek, 
 
 Chrome only exposes copied files through paste events, so files are captured in the popup rather than in the background. Capture on popup open relies on a programmatic paste and may not work everywhere; pressing Cmd/Ctrl+V in the popup always works.
 
+Reading the clipboard blocks the popup until the system responds. After a slow read, background checks become less frequent and the popup stops reading automatically; click the sync button, or press Cmd/Ctrl+V for files, to read the clipboard anyway.
+
 Inserting a file tries three methods in order and stops at the first one the page accepts:
 
 1. A synthetic paste event on the focused editor.

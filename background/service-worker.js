@@ -11,7 +11,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     handleNewClip(message.contentType || 'text', message.content, message.hash, message.highRes);
     sendResponse({ status: 'ok' });
   } else if (message.type === 'HEARTBEAT') {
-    chrome.storage.local.set({ lastBackgroundSyncTime: Date.now() });
+    chrome.storage.local.set({
+      lastBackgroundSyncTime: Date.now(),
+      lastClipboardRead: { ms: message.readMs, time: Date.now() }
+    });
     sendResponse({ status: 'ok' });
   }
 });

@@ -15,6 +15,12 @@ const showStatus = (text, kind = 'error') => {
   statusBadge.style.display = 'inline-block';
 };
 
+// Hide the status badge if it still shows the given message
+const hideStatus = (text) => {
+  const statusBadge = document.getElementById('statusBadge');
+  if (statusBadge && statusBadge.textContent === text) statusBadge.style.display = 'none';
+};
+
 // Toggle loading state of the sync button
 const setIsLoading = (isLoading) => {
   const syncBtn = document.getElementById('manualSyncBtn');
@@ -395,6 +401,7 @@ document.addEventListener('paste', (e) => {
     e.preventDefault();
     e.stopPropagation();
     lastPasteHadFiles = true;
+    hideStatus(STATUS_SLOW_CLIPBOARD);
     // A real Cmd/Ctrl+V is explicit, so it may bring back a deleted file
     const bypassDeletions = fromProbe ? probeBypassDeletions : true;
     captureFiles(Array.from(e.clipboardData.files), bypassDeletions);
@@ -402,6 +409,28 @@ document.addEventListener('paste', (e) => {
     e.preventDefault(); // Never let text land in the hidden probe element
   }
 }, true);
+
+// Tells the offscreen document that the popup is open, so it pauses its reads
+const popupPort = chrome.runtime.connect({ name: 'popup' });
+popupPort.onDisconnect.addListener(() => void chrome.runtime.lastError); // Nobody listens when auto sync is off
+
+// Remember how long a read blocked, for the next popup and the offscreen document
+const recordClipboardRead = (readMs) => {
+  hideStatus(STATUS_SLOW_CLIPBOARD);
+  chrome.storage.local.set({ lastClipboardRead: { ms: readMs, time: Date.now() } });
+  try {
+    popupPort.postMessage({ readMs });
+  } catch (err) {
+    console.log('Offscreen document not reachable:', err);
+  }
+};
+
+// Longer than the slowest background polling, which refreshes the record
+const SLOW_READ_MEMORY_MS = 10 * 60 * 1000;
+const STATUS_SLOW_CLIPBOARD = 'Clipboard is slow. Click sync to read it.';
+
+const wasClipboardSlow = (lastRead) => !!lastRead && lastRead.ms >= SLOW_CLIPBOARD_READ_MS &&
+  (Date.now() - lastRead.time) < SLOW_READ_MEMORY_MS;
 
 // Programmatically paste into a hidden element to look for copied files.
 // Returns true if the clipboard held files (they are saved asynchronously).
@@ -419,7 +448,7 @@ const probeClipboardForFiles = (bypassDeletions = false) => {
 
   try {
     probe.focus();
-    document.execCommand('paste');
+    recordClipboardRead(timedPaste());
   } catch (err) {
     console.log('File probe paste failed:', err);
   } finally {
@@ -516,7 +545,7 @@ const readClipboardOnce = async (bypassDeletions) => {
     pasteArea.style.left = '-9999px';
     document.body.appendChild(pasteArea);
     pasteArea.focus();
-    document.execCommand('paste');
+    recordClipboardRead(timedPaste());
     const text = pasteArea.value;
     document.body.removeChild(pasteArea);
 
@@ -533,12 +562,7 @@ const checkClipboardAndSync = async (bypassDeletions = false) => {
   setIsLoading(true);
 
   // Clear a blocked message left by an earlier sync
-  const clearBlockedStatus = () => {
-    const statusBadge = document.getElementById('statusBadge');
-    if (statusBadge && statusBadge.textContent === STATUS_BLOCKED) {
-      statusBadge.style.display = 'none';
-    }
-  };
+  const clearBlockedStatus = () => hideStatus(STATUS_BLOCKED);
 
   if (!navigator.clipboard || !navigator.clipboard.read) {
     setIsLoading(false);
@@ -574,8 +598,8 @@ const checkClipboardAndSync = async (bypassDeletions = false) => {
   showStatus(STATUS_BLOCKED, 'error');
 };
 
-// Load history from storage
-const loadHistory = () => {
+// Load history from storage and render it, then call onRendered if given
+const loadHistory = (onRendered) => {
   chrome.storage.local.get(['history', 'expirationTimeout'], (result) => {
     const history = result.history || [];
     const expirationTimeout = result.expirationTimeout || 15; // Minutes
@@ -616,6 +640,7 @@ const loadHistory = () => {
     sweepFileRecords(activeItems).catch(err => console.error('File sweep failed:', err));
 
     renderHistory(activeItems);
+    if (onRendered) onRendered();
   });
 };
 
@@ -904,13 +929,18 @@ document.addEventListener('DOMContentLoaded', () => {
 
   if (statusBadge) {
     statusBadge.addEventListener('click', () => {
+      if (statusBadge.textContent === STATUS_SLOW_CLIPBOARD) {
+        manualSyncBtn.click(); // Reads files too, which the plain sync does not
+        return;
+      }
       checkClipboardAndSync();
     });
     statusBadge.style.cursor = 'pointer';
   }
 
-  // Init UI from cache first
-  loadHistory();
+  // Init UI from cache first. Reading the clipboard can block, so it has to wait
+  // until the history has had time to appear.
+  const historyShown = new Promise((resolve) => loadHistory(() => setTimeout(resolve, 150)));
 
   chrome.storage.local.get(['autoSync', 'expirationTimeout'], (result) => {
     let autoSync = result.autoSync !== false;
@@ -931,14 +961,21 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     if (autoSync) {
-      chrome.storage.local.get(['lastBackgroundSyncTime', 'offscreenMode'], (timeResult) => {
-        const lastCheck = timeResult.lastBackgroundSyncTime || 0;
-        const isAlive = (Date.now() - lastCheck) < 6000; // Check if last sync was ~ within 6 seconds
-        const offscreenMode = timeResult.offscreenMode || 'text_only';
+      historyShown.then(() => {
+        chrome.storage.local.get(['lastBackgroundSyncTime', 'offscreenMode', 'lastClipboardRead'], (timeResult) => {
+          // A slow clipboard is only read when asked to, as reading freezes the popup
+          if (wasClipboardSlow(timeResult.lastClipboardRead)) {
+            console.log('[Popup] Clipboard was slow last time, skipping automatic read.');
+            showStatus(STATUS_SLOW_CLIPBOARD, 'error');
+            return;
+          }
 
-        const needsPopupRead = !isAlive || offscreenMode === 'text_only';
+          const lastCheck = timeResult.lastBackgroundSyncTime || 0;
+          const isAlive = (Date.now() - lastCheck) < 6000; // Check if last sync was ~ within 6 seconds
+          const offscreenMode = timeResult.offscreenMode || 'text_only';
 
-        setTimeout(() => {
+          const needsPopupRead = !isAlive || offscreenMode === 'text_only';
+
           // Copied files are only ever captured here, never by the offscreen document
           if (probeClipboardForFiles(false)) {
             console.log('[Popup] Copied file found on clipboard.');
@@ -948,7 +985,7 @@ document.addEventListener('DOMContentLoaded', () => {
           } else {
             console.log('[Popup] Offscreen alive for images—skipping popup read.');
           }
-        }, 150);
+        });
       });
     }
   });

@@ -96,16 +96,56 @@ pasteTarget.addEventListener('paste', (e) => {
 });
 
 
-// Run at fixed interval to preserve browser focus and CPU overhead
-setInterval(() => {
-  if (CURRENT_MODE === MODES.DISABLED) return; // Skip if disabled in code toggles!
+// --- Polling ----------------------------------------------------------------
+// A slow read freezes the popup too (see SLOW_CLIPBOARD_READ_MS), so polling
+// backs off while reads are slow and pauses while the popup is open.
 
+const POLL_INTERVAL_MS = 5000;
+const SLOW_POLL_INTERVAL_MS = 60 * 1000;
+const MAX_POLL_INTERVAL_MS = 5 * 60 * 1000;
+
+let pollInterval = POLL_INTERVAL_MS;
+let pollTimer = null;
+let openPopups = 0;
+
+const schedulePoll = () => {
+  clearTimeout(pollTimer);
+  if (CURRENT_MODE === MODES.DISABLED || openPopups > 0) return;
+  pollTimer = setTimeout(pollClipboard, pollInterval);
+};
+
+// Each slow read in a row doubles the wait; a fast one restores the normal pace
+const updatePollInterval = (readMs) => {
+  if (readMs < SLOW_CLIPBOARD_READ_MS) {
+    pollInterval = POLL_INTERVAL_MS;
+  } else {
+    pollInterval = Math.min(Math.max(pollInterval * 2, SLOW_POLL_INTERVAL_MS), MAX_POLL_INTERVAL_MS);
+  }
+};
+
+const pollClipboard = () => {
   try {
     pasteTarget.focus();
-    document.execCommand('paste');
-    chrome.runtime.sendMessage({ type: 'HEARTBEAT' });
-
+    const readMs = timedPaste();
+    updatePollInterval(readMs);
+    chrome.runtime.sendMessage({ type: 'HEARTBEAT', readMs });
   } catch (err) {
     console.error('[Offscreen] Error with paste execution:', err);
   }
-}, 5000);
+  schedulePoll();
+};
+
+// The popup holds a port open for as long as it is shown, and reports how long
+// its own reads took.
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name !== 'popup') return;
+  openPopups++;
+  clearTimeout(pollTimer);
+  port.onMessage.addListener(({ readMs }) => updatePollInterval(readMs));
+  port.onDisconnect.addListener(() => {
+    openPopups--;
+    schedulePoll();
+  });
+});
+
+schedulePoll();

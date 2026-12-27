@@ -9,6 +9,19 @@ const getHash = (str) => {
   return hash.toString(16);
 };
 
+// A programmatic paste blocks the main thread until the system hands over the
+// clipboard. The popup and the offscreen document share that thread, so a slow
+// read in either one freezes both. Reads at least this long count as slow.
+const SLOW_CLIPBOARD_READ_MS = 250;
+
+// Runs a programmatic paste into the focused element and returns how long it
+// blocked, in milliseconds.
+const timedPaste = () => {
+  const start = performance.now();
+  document.execCommand('paste');
+  return performance.now() - start;
+};
+
 // True when a paste carries files copied in the OS file manager.
 // A copied bitmap (such as a screenshot) also shows up as a single file, which
 // Chrome names 'image.png'; that case is left to the image clip handling.
