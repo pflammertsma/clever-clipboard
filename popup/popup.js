@@ -221,6 +221,13 @@ const applySearchFilter = () => {
   });
 };
 
+// How a file is listed under its card: with its path, if it came from a folder,
+// but without the folder name that is already the card's title
+const getPathInClip = (item, file) => {
+  const path = file.path || file.name;
+  return item.folder && path.startsWith(`${item.folder}/`) ? path.slice(item.folder.length + 1) : path;
+};
+
 // Create the card for a single history entry
 const createHistoryCard = (item) => {
   const isImage = typeof item === 'object' && item.type === 'image';
@@ -246,23 +253,24 @@ const createHistoryCard = (item) => {
   } else if (isFile) {
     const files = getClipFiles(item);
     const isGroup = files.length > 1;
-    const title = isGroup ? `${files.length} files` : content;
-    const details = [formatFileSize(item.size || 0), isGroup ? content : item.mime].filter(Boolean).join(' · ');
+    const title = item.folder || (isGroup ? `${files.length} files` : content);
+    const details = [formatFileSize(item.size || 0), item.folder ? `${files.length} files` : (isGroup ? content : item.mime)].filter(Boolean).join(' · ');
     // Clicking the card inserts the whole group; the list offers single files
     const groupList = isGroup ? `
       <details class="file-group">
         <summary>Show files</summary>
         ${files.map((file, fileIndex) => `
           <button class="group-file" data-file-index="${fileIndex}" title="Insert only this file">
-            <span class="group-file-name">${escapeHtml(file.name)}</span>
+            <span class="group-file-name">${escapeHtml(getPathInClip(item, file))}</span>
             <span class="group-file-size">${formatFileSize(file.size || 0)}</span>
           </button>`).join('')}
       </details>` : '';
     displayContent = `
       <div class="file-clip">
         <svg class="file-icon" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-          <polyline points="14 2 14 8 20 8"></polyline>
+          ${item.folder
+            ? '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>'
+            : '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline>'}
         </svg>
         <div class="file-meta">
           <p class="file-name">${escapeHtml(title)}</p>
@@ -346,16 +354,89 @@ const addClipAsync = (type, content, hash, options) => new Promise((resolve) => 
   addClipToStorage(type, content, hash, null, options, resolve);
 });
 
+const readEntryFile = (entry) => new Promise((resolve, reject) => entry.file(resolve, reject));
+
+const readEntryBatch = (reader) => new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+
+// Files the operating system leaves in folders by itself
+const OS_FOLDER_FILES = new Set(['.DS_Store', 'Thumbs.db', 'desktop.ini']);
+
+// Lists the copied files and folders. This has to run during the paste event, as
+// the clipboard data can't be reached afterwards.
+// Returns { file, directory } objects; directory is null for anything but a folder.
+const getCopiedItems = (clipboardData) => Array.from(clipboardData.items)
+  .filter(item => item.kind === 'file')
+  .map((item) => {
+    const entry = item.webkitGetAsEntry();
+    return { file: item.getAsFile(), directory: entry && entry.isDirectory ? entry : null };
+  })
+  .filter(({ file, directory }) => file || directory);
+
+// Collects every file in a folder, including its subfolders, as { file, path }.
+// Nothing is read into memory yet, so a folder that is too large is cheap to
+// reject. Throws an error with a `userMessage` when a limit is exceeded.
+const listFolderFiles = async (directory) => {
+  const found = [];
+  let totalSize = 0;
+  const reject = (userMessage) => {
+    throw Object.assign(new Error(userMessage), { userMessage });
+  };
+
+  const walk = async (folder) => {
+    const reader = folder.createReader();
+    // Entries arrive in batches; an empty batch marks the end
+    for (let batch = await readEntryBatch(reader); batch.length > 0; batch = await readEntryBatch(reader)) {
+      for (const entry of batch) {
+        if (entry.isDirectory) {
+          await walk(entry);
+          continue;
+        }
+        if (OS_FOLDER_FILES.has(entry.name)) continue;
+        if (found.length >= MAX_FOLDER_FILES) {
+          reject(`${directory.name} has too many files (max ${MAX_FOLDER_FILES})`);
+        }
+
+        const file = await readEntryFile(entry);
+        totalSize += file.size;
+        if (totalSize > MAX_FOLDER_BYTES) {
+          reject(`${directory.name} is too large (max ${formatFileSize(MAX_FOLDER_BYTES)})`);
+        }
+        found.push({ file, path: entry.fullPath.replace(/^\//, '') });
+      }
+    }
+  };
+
+  await walk(directory);
+  return found.sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true }));
+};
+
 // Save pasted files to the file store and add them to the history. The clipboard
 // only ever holds the result of one copy, so all files in a paste were copied
-// together and are kept as a single history entry.
-const captureFiles = async (files, bypassDeletions) => {
+// together and are kept as a single history entry. Folders are replaced by the
+// files inside them. copiedItems: as returned by getCopiedItems()
+const captureFiles = async (copiedItems, bypassDeletions) => {
+  const files = []; // { file, path }, where path is only set inside a folder
   const stored = [];
   let problem = '';
 
-  for (const file of files) {
+  for (const { file, directory } of copiedItems) {
+    if (!directory) {
+      files.push({ file });
+      continue;
+    }
+    try {
+      const folderFiles = await listFolderFiles(directory);
+      files.push(...folderFiles);
+      if (folderFiles.length === 0) problem = `${directory.name} is empty`;
+    } catch (err) {
+      console.error('Failed to read copied folder:', directory.name, err);
+      problem = err.userMessage || `Couldn't read folder ${directory.name}`;
+    }
+  }
+
+  for (const { file, path } of files) {
     if (file.size > MAX_FILE_BYTES) {
-      problem = `File too large (max ${formatFileSize(MAX_FILE_BYTES)})`;
+      problem = `${file.name} is too large (max ${formatFileSize(MAX_FILE_BYTES)})`;
       continue;
     }
 
@@ -365,9 +446,9 @@ const captureFiles = async (files, bypassDeletions) => {
       const mime = file.type || '';
 
       await putFileRecord({ hash, name: file.name, mime, size: file.size, buffer });
-      stored.push({ hash, name: file.name, mime, size: file.size });
+      stored.push({ hash, name: file.name, mime, size: file.size, ...(path ? { path } : {}) });
     } catch (err) {
-      // Folders and files that vanished since they were copied end up here
+      // Files that vanished since they were copied end up here
       console.error('Failed to read copied file:', file.name, err);
       problem = `Couldn't read ${file.name}`;
     }
@@ -381,14 +462,16 @@ const captureFiles = async (files, bypassDeletions) => {
     const hash = await getFileGroupHash(stored.map(file => file.hash));
     const names = stored.map(file => file.name).join(', ');
     const size = stored.reduce((total, file) => total + file.size, 0);
-    added = await addClipAsync('file', names, hash, { bypassDeletions, extra: { size, files: stored } });
+    // A folder that was copied on its own gives the entry its name
+    const folder = copiedItems.length === 1 && copiedItems[0].directory ? { folder: copiedItems[0].directory.name } : {};
+    added = await addClipAsync('file', names, hash, { bypassDeletions, extra: { size, files: stored, ...folder } });
   }
 
   if (added) loadHistory();
 
   if (problem) {
-    const partial = stored.length > 0 && files.length > 1;
-    showStatus(partial ? `${stored.length} of ${files.length} files read. ${problem}` : problem, 'error');
+    const partial = stored.length > 0;
+    showStatus(partial ? `${stored.length} ${stored.length === 1 ? 'file' : 'files'} read. ${problem}` : problem, 'error');
   } else if (added) {
     showStatus(stored.length === 1 ? 'File saved' : `${stored.length} files saved`, 'success');
   }
@@ -404,7 +487,7 @@ document.addEventListener('paste', (e) => {
     hideStatus(STATUS_SLOW_CLIPBOARD);
     // A real Cmd/Ctrl+V is explicit, so it may bring back a deleted file
     const bypassDeletions = fromProbe ? probeBypassDeletions : true;
-    captureFiles(Array.from(e.clipboardData.files), bypassDeletions);
+    captureFiles(getCopiedItems(e.clipboardData), bypassDeletions);
   } else if (fromProbe) {
     e.preventDefault(); // Never let text land in the hidden probe element
   }

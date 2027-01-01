@@ -4,6 +4,8 @@
 const FILE_DB_NAME = 'clever-clipboard-files';
 const FILE_STORE_NAME = 'files';
 const MAX_FILE_BYTES = 25 * 1024 * 1024; // 25 MB per file
+const MAX_FOLDER_FILES = 200;             // Per copied folder, subfolders included
+const MAX_FOLDER_BYTES = 100 * 1024 * 1024; // 100 MB per copied folder
 const FILE_SWEEP_GRACE_MS = 60 * 1000;   // Never sweep records younger than this
 
 const openFileDb = () => new Promise((resolve, reject) => {

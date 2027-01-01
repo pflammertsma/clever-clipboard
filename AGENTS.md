@@ -6,7 +6,7 @@ This file contains contextual instructions and stylistic guidelines for LLMs and
 
 - **Tech**: Vanilla HTML, CSS, JavaScript (no Tailwind or modern web-framework compilers unless user-explicit).
 - **Design system tokens** in `:root` of `popup/popup.css`.
-- **File clips**: file contents live in IndexedDB (`filestore.js`, shared by the popup and the service worker); the history entry in `chrome.storage.local` only holds the name, size, MIME type and content hash. Files copied together form one entry whose `files` array lists each of them; use `getClipFiles()` rather than reading either shape directly. Files are captured from paste events in the popup only, never in the offscreen document.
+- **File clips**: file contents live in IndexedDB (`filestore.js`, shared by the popup and the service worker); the history entry in `chrome.storage.local` only holds the name, size, MIME type and content hash. Files copied together form one entry whose `files` array lists each of them; use `getClipFiles()` rather than reading either shape directly. A copied folder is expanded into its files: each gets a `path`, and the entry gets a `folder` name if the folder was copied on its own. Files are captured from paste events in the popup only, never in the offscreen document.
 - **Clipboard reads**: `execCommand('paste')` blocks the main thread, which the popup and the offscreen document share. Always go through `timedPaste()` and report the duration, so that slow reads are backed off, and never read automatically before the history is shown.
 
 ## 📐 Display Guidelines

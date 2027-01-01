@@ -15,6 +15,8 @@ A smart and practical clipboard manager for Google Chrome. It provides a sleek, 
 
 ## File attachments
 
+A copied folder is saved as one item holding the files inside it, including those in subfolders, up to 200 files and 100 MB. Inserting it attaches the files without their folder structure, because a page can't be handed a folder this way.
+
 Chrome only exposes copied files through paste events, so files are captured in the popup rather than in the background. Capture on popup open relies on a programmatic paste and may not work everywhere; pressing Cmd/Ctrl+V in the popup always works.
 
 Reading the clipboard blocks the popup until the system responds. After a slow read, background checks become less frequent and the popup stops reading automatically; click the sync button, or press Cmd/Ctrl+V for files, to read the clipboard anyway.
